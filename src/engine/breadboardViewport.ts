@@ -1,0 +1,296 @@
+export const MIN_ZOOM = 0.25;
+export const MAX_ZOOM = 4.0;
+export const FIT_PADDING = 16;
+
+export interface ViewportSize {
+  viewportW: number;
+  viewportH: number;
+}
+
+export interface BoardSize {
+  boardW: number;
+  boardH: number;
+}
+
+export interface PanOffset {
+  x: number;
+  y: number;
+}
+
+export interface ViewTransform {
+  zoom: number;
+  pan: PanOffset;
+}
+
+export function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+export function clampZoom(zoom: number): number {
+  return clamp(zoom, MIN_ZOOM, MAX_ZOOM);
+}
+
+export function getPanBounds(
+  zoom: number,
+  viewportW: number,
+  viewportH: number,
+  boardW: number,
+  boardH: number,
+  minVisiblePx = 64
+): {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  scaledW: number;
+  scaledH: number;
+} {
+  const scaledW = boardW * zoom;
+  const scaledH = boardH * zoom;
+
+  const visibleW = Math.min(minVisiblePx, scaledW, Math.max(1, viewportW));
+  const visibleH = Math.min(minVisiblePx, scaledH, Math.max(1, viewportH));
+
+  return {
+    minX: visibleW - scaledW,
+    maxX: viewportW - visibleW,
+    minY: visibleH - scaledH,
+    maxY: viewportH - visibleH,
+    scaledW,
+    scaledH,
+  };
+}
+
+/**
+ * Clamps pan so at least `minVisiblePx` of the scaled scene remains
+ * inside the viewport along both axes, preventing the scene from ever being
+ * lost off-screen while allowing any corner to reach the viewport center.
+ */
+export function clampPan(
+  pan: PanOffset,
+  zoom: number,
+  viewportW: number,
+  viewportH: number,
+  boardW: number,
+  boardH: number,
+  minVisiblePx = 64
+): PanOffset {
+  const { minX, maxX, minY, maxY } = getPanBounds(
+    zoom,
+    viewportW,
+    viewportH,
+    boardW,
+    boardH,
+    minVisiblePx
+  );
+
+  return {
+    x: clamp(pan.x, minX, maxX),
+    y: clamp(pan.y, minY, maxY),
+  };
+}
+
+/**
+ * Applies a delta pan in viewport pixels and clamps within pan bounds.
+ */
+export function panBy(
+  pan: PanOffset,
+  dx: number,
+  dy: number,
+  zoom: number,
+  viewportW: number,
+  viewportH: number,
+  boardW: number,
+  boardH: number,
+  minVisiblePx = 64
+): PanOffset {
+  return clampPan(
+    { x: pan.x + dx, y: pan.y + dy },
+    zoom,
+    viewportW,
+    viewportH,
+    boardW,
+    boardH,
+    minVisiblePx
+  );
+}
+
+/**
+ * Computes normalized scrollbar thumb position & size in [0..1] across the
+ * valid pan range so scrollbars work cleanly at every zoom level.
+ */
+export function computeScrollbarMetrics(
+  pan: PanOffset,
+  zoom: number,
+  viewportW: number,
+  viewportH: number,
+  boardW: number,
+  boardH: number,
+  minVisiblePx = 64
+): {
+  xRatio: number;
+  xSize: number;
+  yRatio: number;
+  ySize: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+} {
+  const { minX, maxX, minY, maxY, scaledW, scaledH } = getPanBounds(
+    zoom,
+    viewportW,
+    viewportH,
+    boardW,
+    boardH,
+    minVisiblePx
+  );
+  const spanX = Math.max(1, maxX - minX);
+  const spanY = Math.max(1, maxY - minY);
+  // As pan.x moves from maxX (left edge inside view) to minX (right edge inside view),
+  // thumb moves left-to-right: 0 -> 1
+  const xSize = clamp(viewportW / Math.max(viewportW, scaledW + viewportW * 0.25), 0.14, 0.85);
+  const ySize = clamp(viewportH / Math.max(viewportH, scaledH + viewportH * 0.25), 0.14, 0.85);
+  const xRatio = clamp((maxX - pan.x) / spanX, 0, 1);
+  const yRatio = clamp((maxY - pan.y) / spanY, 0, 1);
+  return { xRatio, xSize, yRatio, ySize, minX, maxX, minY, maxY };
+}
+
+/**
+ * Computes scale and centered pan so the entire board fits inside
+ * (viewportW, viewportH) with `padding` px margin on every side.
+ */
+export function computeFitView(
+  viewportW: number,
+  viewportH: number,
+  boardW: number,
+  boardH: number,
+  padding = FIT_PADDING
+): ViewTransform {
+  const safeW = Math.max(40, viewportW - padding * 2);
+  const safeH = Math.max(40, viewportH - padding * 2);
+  const rawScale = Math.min(safeW / boardW, safeH / boardH);
+  const zoom = clampZoom(rawScale);
+
+  const pan = clampPan(
+    {
+      x: (viewportW - boardW * zoom) / 2,
+      y: (viewportH - boardH * zoom) / 2,
+    },
+    zoom,
+    viewportW,
+    viewportH,
+    boardW,
+    boardH
+  );
+
+  return { zoom, pan };
+}
+
+/**
+ * Zooms to `targetZoom` while keeping the board coordinate under
+ * `(cursorX, cursorY)` fixed at the same viewport pixel, then clamps pan.
+ */
+export function zoomAtPoint(params: {
+  currentZoom: number;
+  currentPan: PanOffset;
+  targetZoom: number;
+  cursorX: number;
+  cursorY: number;
+  viewportW: number;
+  viewportH: number;
+  boardW: number;
+  boardH: number;
+}): ViewTransform {
+  const {
+    currentZoom,
+    currentPan,
+    targetZoom,
+    cursorX,
+    cursorY,
+    viewportW,
+    viewportH,
+    boardW,
+    boardH,
+  } = params;
+
+  const nextZoom = clampZoom(targetZoom);
+  const boardX = (cursorX - currentPan.x) / currentZoom;
+  const boardY = (cursorY - currentPan.y) / currentZoom;
+
+  const rawPan: PanOffset = {
+    x: cursorX - boardX * nextZoom,
+    y: cursorY - boardY * nextZoom,
+  };
+
+  return {
+    zoom: nextZoom,
+    pan: clampPan(rawPan, nextZoom, viewportW, viewportH, boardW, boardH),
+  };
+}
+
+/**
+ * Computes two-finger pinch zoom & simultaneous pan around the pinch midpoint.
+ */
+export function pinchZoomAndPan(params: {
+  currentZoom: number;
+  currentPan: PanOffset;
+  scaleFactor: number;
+  prevMidX: number;
+  prevMidY: number;
+  nextMidX: number;
+  nextMidY: number;
+  viewportW: number;
+  viewportH: number;
+  boardW: number;
+  boardH: number;
+}): ViewTransform {
+  const {
+    currentZoom,
+    currentPan,
+    scaleFactor,
+    prevMidX,
+    prevMidY,
+    nextMidX,
+    nextMidY,
+    viewportW,
+    viewportH,
+    boardW,
+    boardH,
+  } = params;
+
+  const nextZoom = clampZoom(currentZoom * scaleFactor);
+  const boardX = (prevMidX - currentPan.x) / currentZoom;
+  const boardY = (prevMidY - currentPan.y) / currentZoom;
+
+  const rawPan: PanOffset = {
+    x: nextMidX - boardX * nextZoom,
+    y: nextMidY - boardY * nextZoom,
+  };
+
+  return {
+    zoom: nextZoom,
+    pan: clampPan(rawPan, nextZoom, viewportW, viewportH, boardW, boardH),
+  };
+}
+
+/**
+ * Returns SVG-space label font sizes and wire stroke widths so that
+ * labels remain >= 12px effective and wire strokes remain >= 3px effective
+ * at Fit zoom and across normal zoom ranges without blowing up when zoomed in.
+ */
+export function getZoomAdaptiveMetrics(zoom: number): {
+  labelFontSize: number;
+  wireStrokeWidth: number;
+  wireOutlineWidth: number;
+} {
+  const safeZoom = Math.max(MIN_ZOOM, zoom);
+  const labelFontSize = clamp(12.6 / safeZoom, 9.5, 24);
+  const wireStrokeWidth = clamp(4.0 / safeZoom, 3.0, 7.5);
+  const wireOutlineWidth = wireStrokeWidth + 2.4;
+  return {
+    labelFontSize,
+    wireStrokeWidth,
+    wireOutlineWidth,
+  };
+}

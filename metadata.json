@@ -1,0 +1,6 @@
+{
+  "name": "LOGICLAB — Digital Electronics Laboratory",
+  "description": "Interactive virtual digital electronics laboratory featuring a real-time circuit simulation engine, 830-point breadboard simulator, virtual trainer kit, verified TTL/CMOS IC library, Boolean & K-map solver, and university DSD experiments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
