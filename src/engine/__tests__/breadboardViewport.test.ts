@@ -10,6 +10,7 @@ import {
   getZoomAdaptiveMetrics,
   panBy,
   pinchZoomAndPan,
+  resizeViewTransform,
   zoomAtPoint,
 } from '../breadboardViewport';
 
@@ -222,5 +223,100 @@ describe('breadboardViewport pure view math', () => {
     expect(metrics.labelFontSize * fit1366.zoom).toBeGreaterThanOrEqual(12);
     expect(metrics.wireStrokeWidth * fit1366.zoom).toBeGreaterThanOrEqual(3);
   });
+
+  it('refits automatically on resize / fullscreen toggle when in Fit state', () => {
+    const normalW = 1100;
+    const normalH = 560;
+    const fullW = 1920;
+    const fullH = 980;
+
+    const initialFit = computeFitView(normalW, normalH, SCENE_W, SCENE_H, FIT_PADDING);
+    const entered = resizeViewTransform({
+      currentZoom: initialFit.zoom,
+      currentPan: initialFit.pan,
+      isFitted: true,
+      prevViewportW: normalW,
+      prevViewportH: normalH,
+      nextViewportW: fullW,
+      nextViewportH: fullH,
+      boardW: SCENE_W,
+      boardH: SCENE_H,
+      padding: FIT_PADDING,
+    });
+
+    const expectedFullFit = computeFitView(fullW, fullH, SCENE_W, SCENE_H, FIT_PADDING);
+    expect(entered.isFitted).toBe(true);
+    expect(entered.zoom).toBeCloseTo(expectedFullFit.zoom, 5);
+    expect(entered.pan.x).toBeCloseTo(expectedFullFit.pan.x, 5);
+    expect(entered.pan.y).toBeCloseTo(expectedFullFit.pan.y, 5);
+
+    const exited = resizeViewTransform({
+      currentZoom: entered.zoom,
+      currentPan: entered.pan,
+      isFitted: true,
+      prevViewportW: fullW,
+      prevViewportH: fullH,
+      nextViewportW: normalW,
+      nextViewportH: normalH,
+      boardW: SCENE_W,
+      boardH: SCENE_H,
+      padding: FIT_PADDING,
+    });
+    expect(exited.zoom).toBeCloseTo(initialFit.zoom, 5);
+    expect(exited.pan.x).toBeCloseTo(initialFit.pan.x, 5);
+    expect(exited.pan.y).toBeCloseTo(initialFit.pan.y, 5);
+  });
+
+  it('preserves manual zoom and keeps the exact same board point centered across resize', () => {
+    const prevW = 1100;
+    const prevH = 580;
+    const nextW = 1920;
+    const nextH = 980;
+    const manualZoom = 1.65;
+
+    // Center the camera on board coordinate (930, 410)
+    const targetCenterX = 930;
+    const targetCenterY = 410;
+    const initialPan = {
+      x: prevW / 2 - targetCenterX * manualZoom,
+      y: prevH / 2 - targetCenterY * manualZoom,
+    };
+
+    const grown = resizeViewTransform({
+      currentZoom: manualZoom,
+      currentPan: initialPan,
+      isFitted: false,
+      prevViewportW: prevW,
+      prevViewportH: prevH,
+      nextViewportW: nextW,
+      nextViewportH: nextH,
+      boardW: SCENE_W,
+      boardH: SCENE_H,
+    });
+
+    expect(grown.isFitted).toBe(false);
+    expect(grown.zoom).toBeCloseTo(manualZoom, 5);
+    const centerBoardAfterGrowX = (nextW / 2 - grown.pan.x) / grown.zoom;
+    const centerBoardAfterGrowY = (nextH / 2 - grown.pan.y) / grown.zoom;
+    expect(centerBoardAfterGrowX).toBeCloseTo(targetCenterX, 4);
+    expect(centerBoardAfterGrowY).toBeCloseTo(targetCenterY, 4);
+
+    // Shrink back -> manual zoom and center still preserved
+    const shrunk = resizeViewTransform({
+      currentZoom: grown.zoom,
+      currentPan: grown.pan,
+      isFitted: false,
+      prevViewportW: nextW,
+      prevViewportH: nextH,
+      nextViewportW: prevW,
+      nextViewportH: prevH,
+      boardW: SCENE_W,
+      boardH: SCENE_H,
+    });
+    expect(shrunk.zoom).toBeCloseTo(manualZoom, 5);
+    expect((prevW / 2 - shrunk.pan.x) / shrunk.zoom).toBeCloseTo(targetCenterX, 4);
+    expect((prevH / 2 - shrunk.pan.y) / shrunk.zoom).toBeCloseTo(targetCenterY, 4);
+  });
 });
+
 

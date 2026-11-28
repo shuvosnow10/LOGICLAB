@@ -122,6 +122,7 @@ export default function App() {
   const [activeBBExperimentId, setActiveBBExperimentId] = useState<
     string | undefined
   >(undefined);
+  const [bbFullscreen, setBbFullscreen] = useState(false);
 
   const [activeSchProjectId, setActiveSchProjectId] = useState<string>(
     'proj-default-2'
@@ -146,6 +147,8 @@ export default function App() {
     setSection(next);
     if (next === 'breadboard') {
       setSidebarCollapsed(true);
+    } else {
+      setBbFullscreen(false);
     }
     setMobileMenuOpen(false);
   };
@@ -292,6 +295,7 @@ export default function App() {
   }
 
   const activeNav = NAV_ITEMS.find((n) => n.id === section);
+  const hideAppChrome = section === 'breadboard' && bbFullscreen;
 
   return (
     <div
@@ -300,6 +304,7 @@ export default function App() {
       } flex bg-slate-50 dark:bg-[#080B12] text-slate-900 dark:text-slate-100`}
     >
       {/* Collapsible Desktop Sidebar */}
+      {!hideAppChrome && (
       <aside
         className={`hidden lg:flex flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0D1220] transition-all duration-200 shrink-0 ${
           sidebarCollapsed ? 'w-[70px]' : 'w-64'
@@ -352,9 +357,10 @@ export default function App() {
           })}
         </nav>
       </aside>
+      )}
 
       {/* Mobile Drawer */}
-      {mobileMenuOpen && (
+      {!hideAppChrome && mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
             className="fixed inset-0 bg-black/50"
@@ -398,6 +404,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Workspace Top Bar */}
+        {!hideAppChrome && (
         <header className="h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0D1220] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -440,11 +447,14 @@ export default function App() {
             </button>
           </div>
         </header>
+        )}
 
         <main
           className={
             section === 'breadboard'
-              ? 'flex-1 min-h-0 overflow-hidden p-2 sm:p-3 w-full flex flex-col'
+              ? hideAppChrome
+                ? 'flex-1 min-h-0 overflow-hidden p-0 w-full flex flex-col'
+                : 'flex-1 min-h-0 overflow-hidden p-2 sm:p-3 w-full flex flex-col'
               : 'flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto'
           }
         >
@@ -483,6 +493,7 @@ export default function App() {
               }}
               projectName={bbProjectName}
               onSaveProject={handleSaveBreadboard}
+              onFullscreenChange={setBbFullscreen}
             />
           )}
           {section === 'trainer' && <TrainerKitView />}

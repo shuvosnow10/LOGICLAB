@@ -57,8 +57,17 @@ import {
   getZoomAdaptiveMetrics,
   panBy,
   pinchZoomAndPan,
+  resizeViewTransform,
   zoomAtPoint,
 } from '../engine/breadboardViewport';
+import {
+  FullscreenDisplayMode,
+  enterWorkspaceFullscreen,
+  exitWorkspaceFullscreen,
+  isTextInputTarget,
+  shouldToggleFullscreenHotkey,
+  syncFullscreenChange,
+} from '../engine/fullscreenController';
 import { IC_LIBRARY, UNVERIFIED_ICS, getICById } from '../engine/icLibraryData';
 import {
   BREADBOARD_PRESETS,
@@ -114,6 +123,7 @@ interface BreadboardViewProps {
   notebook?: Record<string, LabNotebookEntry>;
   onSaveNotebookEntry?: (entry: LabNotebookEntry) => void;
   projectName: string;
+  onFullscreenChange?: (active: boolean) => void;
   onSaveProject: (
     name: string,
     components: BreadboardComponent[],
@@ -577,6 +587,7 @@ export function BreadboardView({
   notebook = {},
   onSaveNotebookEntry,
   projectName,
+  onFullscreenChange,
   onSaveProject,
 }: BreadboardViewProps) {
   const initialMigrated = useMemo(
@@ -649,7 +660,18 @@ export function BreadboardView({
     }
   }, [initialExperimentId]);
 
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenMode, setFullscreenMode] = useState<FullscreenDisplayMode>('normal');
+  const fullscreenModeRef = useRef<FullscreenDisplayMode>('normal');
+  fullscreenModeRef.current = fullscreenMode;
+  const isFullscreen = fullscreenMode !== 'normal';
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const [fullscreenToast, setFullscreenToast] = useState<string | null>(null);
+  const fullscreenToastTimerRef = useRef<number | null>(null);
+  const preFullscreenUiRef = useRef<{
+    leftOpen: boolean;
+    rightOpen: boolean;
+    showGuide: boolean;
+  } | null>(null);
   const [showGuide, setShowGuide] = useState(() => {
     try {
       return localStorage.getItem('logiclab_bb_guide_dismissed') !== '1';
@@ -657,6 +679,88 @@ export function BreadboardView({
       return true;
     }
   });
+
+  const showFullscreenToast = useCallback((msg: string) => {
+    setFullscreenToast(msg);
+    if (fullscreenToastTimerRef.current) {
+      window.clearTimeout(fullscreenToastTimerRef.current);
+    }
+    fullscreenToastTimerRef.current = window.setTimeout(() => {
+      setFullscreenToast(null);
+    }, 3200);
+  }, []);
+
+  const restorePreFullscreenUi = useCallback(() => {
+    const saved = preFullscreenUiRef.current;
+    if (saved) {
+      setLeftOpen(saved.leftOpen);
+      setRightOpen(saved.rightOpen);
+      setShowGuide(saved.showGuide);
+      preFullscreenUiRef.current = null;
+    }
+  }, []);
+
+  const enterFullscreen = useCallback(async () => {
+    if (fullscreenModeRef.current === 'normal') {
+      preFullscreenUiRef.current = { leftOpen, rightOpen, showGuide };
+      setLeftOpen(false);
+      setRightOpen(false);
+      setShowGuide(false);
+    }
+    const res = await enterWorkspaceFullscreen(workspaceRef.current, document);
+    setFullscreenMode(res.mode);
+    showFullscreenToast(res.toast);
+  }, [leftOpen, rightOpen, showGuide, showFullscreenToast]);
+
+  const exitFullscreen = useCallback(async () => {
+    await exitWorkspaceFullscreen(document);
+    setFullscreenMode('normal');
+    restorePreFullscreenUi();
+  }, [restorePreFullscreenUi]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (fullscreenModeRef.current === 'normal') {
+      void enterFullscreen();
+    } else {
+      void exitFullscreen();
+    }
+  }, [enterFullscreen, exitFullscreen]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const nextMode = syncFullscreenChange(
+        fullscreenModeRef.current,
+        workspaceRef.current,
+        document
+      );
+      if (nextMode !== fullscreenModeRef.current) {
+        setFullscreenMode(nextMode);
+        if (nextMode === 'normal') {
+          restorePreFullscreenUi();
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, [restorePreFullscreenUi]);
+
+  useEffect(() => {
+    onFullscreenChange?.(isFullscreen);
+  }, [isFullscreen, onFullscreenChange]);
+
+  useEffect(() => {
+    return () => {
+      if (fullscreenToastTimerRef.current) {
+        window.clearTimeout(fullscreenToastTimerRef.current);
+      }
+      onFullscreenChange?.(false);
+      void exitWorkspaceFullscreen(document);
+    };
+  }, [onFullscreenChange]);
 
   // Undo / Redo stacks
   const [history, setHistory] = useState<
@@ -769,6 +873,8 @@ export function BreadboardView({
   const viewRef = useRef(view);
   viewRef.current = view;
   const hasInitialFitRef = useRef(false);
+  const isFittedRef = useRef(true);
+  const prevViewportRef = useRef<{ w: number; h: number } | null>(null);
 
   const [spacePressed, setSpacePressed] = useState(false);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -1448,6 +1554,8 @@ export function BreadboardView({
   const fitToScreen = useCallback(() => {
     const el = canvasContainerRef.current;
     if (!el || el.clientWidth < 40 || el.clientHeight < 40) return;
+    isFittedRef.current = true;
+    prevViewportRef.current = { w: el.clientWidth, h: el.clientHeight };
     setViewportSize({ w: el.clientWidth, h: el.clientHeight });
     setView(
       computeFitView(el.clientWidth, el.clientHeight, SCENE_W, SCENE_H, FIT_PADDING)
@@ -1457,6 +1565,7 @@ export function BreadboardView({
   const zoomByCenter = useCallback((factor: number) => {
     const el = canvasContainerRef.current;
     if (!el) return;
+    isFittedRef.current = false;
     const cur = viewRef.current;
     setView(
       zoomAtPoint({
@@ -1473,23 +1582,48 @@ export function BreadboardView({
     );
   }, []);
 
-  // Auto-fit once on initial container measure; on subsequent resizes keep viewport clamped without discarding pan
+  // Auto-fit on initial measure; on resize/fullscreen toggle refit if in Fit state or keep center + manual zoom
   useEffect(() => {
     const el = canvasContainerRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width < 40 || rect.height < 40) return;
-      setViewportSize({ w: rect.width, h: rect.height });
       if (!hasInitialFitRef.current) {
         hasInitialFitRef.current = true;
+        isFittedRef.current = true;
+        prevViewportRef.current = { w: rect.width, h: rect.height };
+        setViewportSize({ w: rect.width, h: rect.height });
         setView(computeFitView(rect.width, rect.height, SCENE_W, SCENE_H, FIT_PADDING));
-      } else {
-        setView((cur) => ({
-          zoom: cur.zoom,
-          pan: clampPan(cur.pan, cur.zoom, rect.width, rect.height, SCENE_W, SCENE_H),
-        }));
+        return;
       }
+      const prev = prevViewportRef.current;
+      if (
+        prev &&
+        Math.abs(prev.w - rect.width) < 0.5 &&
+        Math.abs(prev.h - rect.height) < 0.5
+      ) {
+        return;
+      }
+      const prevW = prev?.w ?? rect.width;
+      const prevH = prev?.h ?? rect.height;
+      prevViewportRef.current = { w: rect.width, h: rect.height };
+      setViewportSize({ w: rect.width, h: rect.height });
+      setView((cur) => {
+        const next = resizeViewTransform({
+          currentZoom: cur.zoom,
+          currentPan: cur.pan,
+          isFitted: isFittedRef.current,
+          prevViewportW: prevW,
+          prevViewportH: prevH,
+          nextViewportW: rect.width,
+          nextViewportH: rect.height,
+          boardW: SCENE_W,
+          boardH: SCENE_H,
+          padding: FIT_PADDING,
+        });
+        return { zoom: next.zoom, pan: next.pan };
+      });
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -1505,6 +1639,7 @@ export function BreadboardView({
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      isFittedRef.current = false;
       const cur = viewRef.current;
 
       if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -1564,17 +1699,15 @@ export function BreadboardView({
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Keyboard shortcuts: V/W/M/H tools, Space pan, Arrow keys 4-way pan, Esc cancel, Delete, Ctrl+Z/Y
+  // Keyboard shortcuts: F full screen, V/W/M/H tools, Space pan, Arrow keys 4-way pan, Esc exit/cancel, Delete, Ctrl+Z/Y
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'SELECT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.dataset.freqKnob === '1')
-      ) {
+      if (isTextInputTarget(e.target)) {
+        return;
+      }
+      if (shouldToggleFullscreenHotkey(e)) {
+        e.preventDefault();
+        toggleFullscreen();
         return;
       }
       if (e.code === 'Space') {
@@ -1589,6 +1722,7 @@ export function BreadboardView({
         const el = canvasContainerRef.current;
         if (!el) return;
         e.preventDefault();
+        isFittedRef.current = false;
         const step = e.shiftKey ? 140 : 60;
         const dx = e.key === 'ArrowLeft' ? step : e.key === 'ArrowRight' ? -step : 0;
         const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0;
@@ -1607,11 +1741,15 @@ export function BreadboardView({
           ),
         });
       } else if (e.key === 'Escape') {
+        if (fullscreenModeRef.current !== 'normal') {
+          e.preventDefault();
+          void exitFullscreen();
+          return;
+        }
         setWireStartHole(null);
         setDraggingWireEnd(null);
         setPendingPlacement(null);
         setConfirmClear(false);
-        if (isFullscreen) setIsFullscreen(false);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         deleteSelected();
       } else if (e.key.toLowerCase() === 'w' && !e.ctrlKey && !e.metaKey) {
@@ -1648,7 +1786,7 @@ export function BreadboardView({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [deleteSelected, handleUndo, handleRedo, isFullscreen]);
+  }, [deleteSelected, handleUndo, handleRedo, toggleFullscreen, exitFullscreen]);
 
   const clientToSceneCoords = (clientX: number, clientY: number) => {
     if (!svgRef.current) return null;
@@ -1904,12 +2042,28 @@ export function BreadboardView({
 
   return (
     <div
+      ref={workspaceRef}
+      data-testid="breadboard-workspace"
+      data-fullscreen-mode={fullscreenMode}
       className={
-        isFullscreen
-          ? 'fixed inset-0 z-50 bg-slate-50 dark:bg-[#080B12] p-2 sm:p-3 flex flex-col gap-2 overflow-hidden'
-          : 'h-full flex flex-col gap-2 overflow-hidden'
+        fullscreenMode === 'focus'
+          ? 'fixed inset-0 z-50 bg-slate-50 dark:bg-[#080B12] p-0 flex flex-col gap-1.5 overflow-hidden'
+          : fullscreenMode === 'native'
+            ? 'w-full h-full bg-slate-50 dark:bg-[#080B12] p-0 flex flex-col gap-1.5 overflow-hidden relative'
+            : 'h-full flex flex-col gap-2 overflow-hidden relative'
       }
     >
+      {/* Fullscreen / Focus-Mode Toast (inside fullscreen container) */}
+      {fullscreenToast && (
+        <div
+          role="status"
+          data-testid="fullscreen-toast"
+          className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg border border-cyan-500/40 bg-slate-950/95 text-slate-100 text-xs font-mono shadow-xl backdrop-blur-md"
+        >
+          {fullscreenToast}
+        </div>
+      )}
+
       {/* TOP TOOLBAR */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -2141,8 +2295,11 @@ export function BreadboardView({
 
           <button
             type="button"
-            onClick={() => setIsFullscreen((f) => !f)}
-            title={isFullscreen ? 'Exit Full Screen (Esc)' : 'Distraction-Free Full Screen'}
+            data-testid="fullscreen-btn"
+            onClick={toggleFullscreen}
+            title="Full screen (F)"
+            aria-label={isFullscreen ? 'Exit full screen (F)' : 'Full screen (F)'}
+            aria-pressed={isFullscreen}
             className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-cyan-500 cursor-pointer"
           >
             {isFullscreen ? (
@@ -2194,10 +2351,17 @@ export function BreadboardView({
       </div>
 
       {/* MAIN 3-PANE WORKSPACE */}
-      <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden">
+      <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden relative">
         {/* LEFT SIDEBAR: IC LIBRARY & EXPERIMENTS */}
         {leftOpen && (
-          <div className="w-64 shrink-0 h-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3 space-y-3 overflow-y-auto">
+          <div
+            data-testid="left-sidebar"
+            className={
+              isFullscreen
+                ? 'absolute top-0 bottom-0 left-0 z-30 w-64 h-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md p-3 space-y-3 overflow-y-auto shadow-2xl'
+                : 'w-64 shrink-0 h-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3 space-y-3 overflow-y-auto'
+            }
+          >
             <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
               <button
                 type="button"
@@ -2621,6 +2785,7 @@ export function BreadboardView({
               }
 
               if (scrollDragRef.current) {
+                isFittedRef.current = false;
                 const sd = scrollDragRef.current;
                 const deltaPx =
                   (sd.axis === 'x' ? e.clientX : e.clientY) - sd.startClient;
@@ -2652,6 +2817,7 @@ export function BreadboardView({
               }
 
               if (pointersRef.current.size === 2 && pinchPrevRef.current) {
+                isFittedRef.current = false;
                 const pts = Array.from(pointersRef.current.values());
                 const rect = e.currentTarget.getBoundingClientRect();
                 const nextMidX = (pts[0].x + pts[1].x) / 2 - rect.left;
@@ -2684,6 +2850,7 @@ export function BreadboardView({
               }
 
               if (panDragRef.current) {
+                isFittedRef.current = false;
                 const dx = e.clientX - panDragRef.current.startX;
                 const dy = e.clientY - panDragRef.current.startY;
                 if (Math.hypot(dx, dy) >= 6) {
@@ -2858,7 +3025,7 @@ export function BreadboardView({
               </div>
 
               <div className="hidden lg:inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-slate-900/80 text-slate-300 border border-slate-700 text-[11px] font-mono">
-                <span>Hand (H) / Space+Drag / Shift+Wheel / Arrows Pan · Wheel / Pinch Zoom</span>
+                <span>F Full Screen · Hand (H) / Space+Drag / Shift+Wheel / Arrows Pan · Wheel / Pinch Zoom</span>
               </div>
             </div>
 
@@ -2924,12 +3091,12 @@ export function BreadboardView({
               </div>
             )}
 
-            {/* Dismissible Tutorial Overlay */}
+            {/* Dismissible Tutorial & Keyboard Shortcuts Overlay */}
             {showGuide && (
-              <div className="absolute bottom-8 right-8 z-30 max-w-md rounded-xl border border-cyan-500/40 bg-slate-950/92 backdrop-blur-md p-3 text-xs text-slate-100 shadow-xl space-y-1.5">
+              <div className="absolute bottom-8 right-8 z-30 max-w-md rounded-xl border border-cyan-500/40 bg-slate-950/92 backdrop-blur-md p-3 text-xs text-slate-100 shadow-xl space-y-2">
                 <div className="flex items-center justify-between gap-3">
                   <span className="font-semibold text-[#00D9FF]">
-                    Trainer Lab Quick Guide
+                    Trainer Lab Quick Guide &amp; Shortcuts
                   </span>
                   <button
                     type="button"
@@ -2952,6 +3119,14 @@ export function BreadboardView({
                   <li>Wire switches S0, S1 to Pin 1, 2 and Pin 3 to LED L0</li>
                   <li>Turn POWER ON and flip S0–S1 UP/DOWN to test the truth table</li>
                 </ol>
+                <div className="pt-1.5 border-t border-slate-800 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] font-mono text-slate-300">
+                  <div><span className="text-cyan-400">F</span> Full Screen</div>
+                  <div><span className="text-cyan-400">Esc</span> Exit / Cancel</div>
+                  <div><span className="text-cyan-400">V/W/M/H</span> Tools</div>
+                  <div><span className="text-cyan-400">Del</span> Delete Selected</div>
+                  <div><span className="text-cyan-400">Space+Drag</span> Pan</div>
+                  <div><span className="text-cyan-400">Ctrl+Z/Y</span> Undo / Redo</div>
+                </div>
               </div>
             )}
 
@@ -4366,6 +4541,7 @@ export function BreadboardView({
               className="absolute bottom-1.5 left-3 right-5 h-3 rounded-full bg-slate-900/75 border border-slate-700/80 z-20 cursor-pointer"
               onPointerDown={(e) => {
                 e.stopPropagation();
+                isFittedRef.current = false;
                 const rect = e.currentTarget.getBoundingClientRect();
                 const usable = rect.width * (1 - scrollMetrics.xSize);
                 const thumbStart = scrollMetrics.xRatio * usable;
@@ -4400,6 +4576,7 @@ export function BreadboardView({
               className="absolute top-11 bottom-5 right-1.5 w-3 rounded-full bg-slate-900/75 border border-slate-700/80 z-20 cursor-pointer"
               onPointerDown={(e) => {
                 e.stopPropagation();
+                isFittedRef.current = false;
                 const rect = e.currentTarget.getBoundingClientRect();
                 const usable = rect.height * (1 - scrollMetrics.ySize);
                 const thumbStart = scrollMetrics.yRatio * usable;
@@ -4433,6 +4610,7 @@ export function BreadboardView({
               data-testid="minimap"
               onPointerDown={(e) => {
                 e.stopPropagation();
+                isFittedRef.current = false;
                 const rect = e.currentTarget.getBoundingClientRect();
                 const sceneX = ((e.clientX - rect.left) / rect.width) * SCENE_W;
                 const sceneY = ((e.clientY - rect.top) / rect.height) * SCENE_H;
@@ -4530,7 +4708,14 @@ export function BreadboardView({
 
         {/* RIGHT SIDEBAR: INSPECTOR & EXPERIMENT LAB */}
         {rightOpen && (
-          <div className="w-72 xl:w-80 shrink-0 h-full space-y-3 overflow-y-auto">
+          <div
+            data-testid="right-sidebar"
+            className={
+              isFullscreen
+                ? 'absolute top-0 bottom-0 right-0 z-30 w-72 xl:w-80 h-full space-y-3 overflow-y-auto bg-slate-50/95 dark:bg-[#080B12]/95 backdrop-blur-md rounded-xl p-1 shadow-2xl'
+                : 'w-72 xl:w-80 shrink-0 h-full space-y-3 overflow-y-auto'
+            }
+          >
             <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800">
               <button
                 type="button"

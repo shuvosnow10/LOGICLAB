@@ -294,3 +294,60 @@ export function getZoomAdaptiveMetrics(zoom: number): {
     wireOutlineWidth,
   };
 }
+
+/**
+ * Updates camera zoom & pan when the canvas container resizes (including entering/exiting
+ * full screen or resizing the browser window):
+ * - If `isFitted` is true, recomputes Fit view for the new viewport size.
+ * - Otherwise preserves the user's manual zoom and keeps the exact board coordinate
+ *   that was at the center of the previous viewport centered in the new viewport.
+ */
+export function resizeViewTransform(params: {
+  currentZoom: number;
+  currentPan: PanOffset;
+  isFitted: boolean;
+  prevViewportW: number;
+  prevViewportH: number;
+  nextViewportW: number;
+  nextViewportH: number;
+  boardW: number;
+  boardH: number;
+  padding?: number;
+}): { zoom: number; pan: PanOffset; isFitted: boolean } {
+  const {
+    currentZoom,
+    currentPan,
+    isFitted,
+    prevViewportW,
+    prevViewportH,
+    nextViewportW,
+    nextViewportH,
+    boardW,
+    boardH,
+    padding = FIT_PADDING,
+  } = params;
+
+  if (isFitted) {
+    const fitted = computeFitView(nextViewportW, nextViewportH, boardW, boardH, padding);
+    return { ...fitted, isFitted: true };
+  }
+
+  const safeZoom = clampZoom(currentZoom);
+  const safePrevW = Math.max(1, prevViewportW);
+  const safePrevH = Math.max(1, prevViewportH);
+
+  const centerBoardX = (safePrevW / 2 - currentPan.x) / safeZoom;
+  const centerBoardY = (safePrevH / 2 - currentPan.y) / safeZoom;
+
+  const rawPan: PanOffset = {
+    x: nextViewportW / 2 - centerBoardX * safeZoom,
+    y: nextViewportH / 2 - centerBoardY * safeZoom,
+  };
+
+  return {
+    zoom: safeZoom,
+    pan: clampPan(rawPan, safeZoom, nextViewportW, nextViewportH, boardW, boardH),
+    isFitted: false,
+  };
+}
+

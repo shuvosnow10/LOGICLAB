@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-11-28 — Reliable Breadboard Full-Screen & Focus Mode
+
+### Fixed & Added
+- **Native Fullscreen API + CSS Focus-Mode Fallback (`src/engine/fullscreenController.ts`, `src/views/BreadboardView.tsx`, `src/App.tsx`)**:
+  - Repaired the existing toolbar full-screen button (`Maximize2` / `Minimize2`, tooltip `"Full screen (F)"`) instead of adding a duplicate button.
+  - Calls standard `requestFullscreen()` with `webkitRequestFullscreen` / `webkitRequestFullScreen` fallbacks on the outer breadboard workspace container (containing toolbar, sidebars, scene, overlays, toasts, and waveform drawer) and listens to `fullscreenchange` / `webkitfullscreenchange` so `Esc` or browser-chrome exit stays synchronized.
+  - Falls back cleanly to full-viewport CSS focus mode (`fixed inset-0 z-50`) when the Fullscreen API is unavailable or rejected (e.g. inside restricted iframes) and displays `"Full screen was blocked by the browser. Using focus mode."`.
+  - Displays `"Press Esc to exit full screen"` toast inside the workspace container on entry; adds `F` full-screen toggle (ignored inside inputs, selects, textareas, and `contentEditable` elements) and updates the Quick Guide & Keyboard Shortcuts overlay + HUD.
+  - Hides the main App sidebar, top navigation header, page margins, and tutorial banner while in full-screen/focus mode; library and inspector sidebars start collapsed and render as overlays when opened so they never resize or shift the scene.
+- **Center-Preserving & Fit-Aware Camera Resize (`src/engine/breadboardViewport.ts`, `src/views/BreadboardView.tsx`)**:
+  - Added pure `resizeViewTransform`: `ResizeObserver` refits automatically when the camera is in `Fit` state, or preserves manual zoom and keeps the exact board center point centered on window resize and full-screen enter/exit.
+- **Tests (`src/engine/__tests__/fullscreenController.test.ts`, `src/engine/__tests__/breadboardViewport.test.ts`)**:
+  - Added Vitest tests for mocked Fullscreen API (enter, `webkit` fallback, exit, `fullscreenchange` Esc sync, rejection -> focus fallback, `F` hotkey input guard) and camera resize behavior.
+
 ## 2026-11-27 — Event-Driven Simulation Engine, Validated 74LS Catalog & Waveform Viewer
 
 ### Added
