@@ -357,6 +357,7 @@ type SimUnitKind =
   | 'OR2'
   | 'XOR2'
   | 'XNOR2'
+  | '7473_FF'
   | '7474_FF'
   | '7476_FF'
   | '74112_FF'
@@ -523,6 +524,28 @@ function buildICUnits(
     ];
   }
 
+  // 74LS73A Dual Negative-Edge JK Flip-Flop with Clear
+  if (id === '7473') {
+    return [
+      mkUnit('ff1', '7473_FF', true, [1, 2, 3, 14], [12, 13], {
+        clk: 1,
+        clr: 2,
+        k: 3,
+        j: 14,
+        q: 12,
+        qn: 13,
+      }),
+      mkUnit('ff2', '7473_FF', true, [5, 6, 7, 10], [9, 8], {
+        clk: 5,
+        clr: 6,
+        j: 7,
+        k: 10,
+        q: 9,
+        qn: 8,
+      }),
+    ];
+  }
+
   // 74LS76 & 74LS112 Dual Negative-Edge JK Flip-Flop
   if (id === '7476' || id === '74112') {
     const defs =
@@ -654,6 +677,7 @@ function evaluateSimUnit(
 ): {
   outputs: Record<number, LogicState>;
   nextInternal: Record<string, number | string>;
+  asyncRace?: boolean;
 } {
   const p = (n: number): LogicState => readNormalizedInput(currInputs[n], unit.isCmos);
   const prevP = (n: number): LogicState =>
@@ -926,6 +950,41 @@ function evaluateSimUnit(
       return { outputs, nextInternal };
     }
 
+    case '7473_FF': {
+      // Power-up rule: uninitialized flip-flop output starts at 'X' until /CLR or clocked from/to a known state
+      let qVal = (prevInternal.q as LogicState) ?? 'X';
+      const clr = p(aMap.clr);
+      const clk = p(aMap.clk);
+      const prevClk = prevP(aMap.clk);
+
+      if (clr === '0') {
+        qVal = '0';
+        outputs[aMap.q] = '0';
+        outputs[aMap.qn] = '1';
+      } else if (clr !== '1') {
+        qVal = 'X';
+        outputs[aMap.q] = 'X';
+        outputs[aMap.qn] = 'X';
+      } else {
+        if (prevClk === '1' && clk === '0') {
+          const j = p(aMap.j);
+          const k = p(aMap.k);
+          if (j === '1' && k === '0') qVal = '1';
+          else if (j === '0' && k === '1') qVal = '0';
+          else if (j === '1' && k === '1') qVal = logicNot(qVal);
+          else if (j === '0' && k === '0') {
+            // hold qVal
+          } else {
+            qVal = 'X';
+          }
+        }
+        outputs[aMap.q] = qVal;
+        outputs[aMap.qn] = logicNot(qVal);
+      }
+      nextInternal.q = qVal;
+      return { outputs, nextInternal };
+    }
+
     case '7474_FF': {
       // Power-up rule: uninitialized flip-flop output starts at 'X' until /PRE, /CLR, or rising CLK resolves it
       let qVal = (prevInternal.q as LogicState) ?? 'X';
@@ -938,7 +997,14 @@ function evaluateSimUnit(
         outputs[aMap.q] = '1';
         outputs[aMap.qn] = '1';
         nextInternal.q = 'X';
+        nextInternal.wasBothAsyncLow = 1;
         return { outputs, nextInternal };
+      } else if (pre === '1' && clr === '1' && prevInternal.wasBothAsyncLow === 1) {
+        outputs[aMap.q] = 'X';
+        outputs[aMap.qn] = 'X';
+        nextInternal.q = 'X';
+        nextInternal.wasBothAsyncLow = 0;
+        return { outputs, nextInternal, asyncRace: true };
       } else if (pre === '0') {
         qVal = '1';
         outputs[aMap.q] = '1';
@@ -959,6 +1025,7 @@ function evaluateSimUnit(
         outputs[aMap.q] = qVal;
         outputs[aMap.qn] = logicNot(qVal);
       }
+      nextInternal.wasBothAsyncLow = 0;
       nextInternal.q = qVal;
       return { outputs, nextInternal };
     }
@@ -975,7 +1042,14 @@ function evaluateSimUnit(
         outputs[aMap.q] = '1';
         outputs[aMap.qn] = '1';
         nextInternal.q = 'X';
+        nextInternal.wasBothAsyncLow = 1;
         return { outputs, nextInternal };
+      } else if (pre === '1' && clr === '1' && prevInternal.wasBothAsyncLow === 1) {
+        outputs[aMap.q] = 'X';
+        outputs[aMap.qn] = 'X';
+        nextInternal.q = 'X';
+        nextInternal.wasBothAsyncLow = 0;
+        return { outputs, nextInternal, asyncRace: true };
       } else if (pre === '0') {
         qVal = '1';
         outputs[aMap.q] = '1';
@@ -1004,6 +1078,7 @@ function evaluateSimUnit(
         outputs[aMap.q] = qVal;
         outputs[aMap.qn] = logicNot(qVal);
       }
+      nextInternal.wasBothAsyncLow = 0;
       nextInternal.q = qVal;
       return { outputs, nextInternal };
     }
@@ -1132,6 +1207,7 @@ function findFloatingInputsForIC(
     '4081': [[1, 2, 3], [5, 6, 4], [8, 9, 10], [12, 13, 11]],
     '7404': [[1, 2], [3, 4], [5, 6], [9, 8], [11, 10], [13, 12]],
     '4069': [[1, 2], [3, 4], [5, 6], [9, 8], [11, 10], [13, 12]],
+    '7473': [[1, 2, 3, 14, 12, 13], [5, 6, 7, 10, 9, 8]],
     '7474': [[1, 2, 3, 4, 5, 6], [13, 12, 11, 10, 9, 8]],
     '7476': [[1, 2, 3, 4, 16, 15, 14], [6, 7, 8, 9, 12, 11, 10]],
     '74112': [[1, 2, 3, 4, 15, 5, 6], [13, 12, 11, 10, 14, 9, 7]],
@@ -1577,7 +1653,12 @@ export function simulateBreadboard(
       } else if (!prevMemory && components.find((c) => c.id === u.compId)?.internalState) {
         // Legacy fallback when caller passes comp.internalState without prevMemory
         const legacyState = components.find((c) => c.id === u.compId)!.internalState!;
-        if (u.kind === '7474_FF' || u.kind === '7476_FF' || u.kind === '74112_FF') {
+        if (
+          u.kind === '7473_FF' ||
+          u.kind === '7474_FF' ||
+          u.kind === '7476_FF' ||
+          u.kind === '74112_FF'
+        ) {
           const ffKey = u.unitId.endsWith(':ff2') ? 'ff2' : 'ff1';
           unitInternals[u.unitId] = {
             q: (legacyState[ffKey] as LogicState) ?? 'X',
@@ -1640,6 +1721,7 @@ export function simulateBreadboard(
   let unstableOscillation = false;
   let raceDetected = false;
   const oscillatingOutputPins = new Set<string>();
+  const asyncRaceUnits = new Map<string, SimUnit>();
 
   const snapshotHistory: {
     key: string;
@@ -1796,12 +1878,15 @@ export function simulateBreadboard(
         nextLastUnitInputs[ik] = netVal;
       }
 
-      const { outputs, nextInternal } = evaluateSimUnit(
+      const { outputs, nextInternal, asyncRace } = evaluateSimUnit(
         u,
         currInputs,
         prevInputs,
         unitInternals[u.unitId] ?? {}
       );
+      if (asyncRace) {
+        asyncRaceUnits.set(u.unitId, u);
+      }
       nextUnitInternals[u.unitId] = nextInternal;
 
       for (const outPin of u.outputPins) {
@@ -1840,6 +1925,27 @@ export function simulateBreadboard(
         }
       }
       finalNet = computeNetDrivers(buildOutputDriverMap(unitOutputs));
+    }
+  }
+
+  for (const u of asyncRaceUnits.values()) {
+    const preVal = readNormalizedInput(
+      finalNet.rootState.get(u.pinRoots[u.pinAliases.pre]) ?? 'Z',
+      u.isCmos
+    );
+    const clrVal = readNormalizedInput(
+      finalNet.rootState.get(u.pinRoots[u.pinAliases.clr]) ?? 'Z',
+      u.isCmos
+    );
+    if (preVal === '1' && clrVal === '1') {
+      raceDetected = true;
+      diagnostics.push({
+        id: `ff-async-race-${u.unitId}`,
+        severity: 'warning',
+        componentId: u.compId,
+        title: `${u.compLabel} Preset/Clear Race`,
+        message: 'Race: preset and clear released together',
+      });
     }
   }
 
@@ -2064,7 +2170,12 @@ export function simulateBreadboard(
     const merged: Record<string, number | string> = {};
     for (const u of compUnits) {
       const st = unitInternals[u.unitId] ?? {};
-      if (u.kind === '7474_FF' || u.kind === '7476_FF' || u.kind === '74112_FF') {
+      if (
+        u.kind === '7473_FF' ||
+        u.kind === '7474_FF' ||
+        u.kind === '7476_FF' ||
+        u.kind === '74112_FF'
+      ) {
         const ffKey = u.unitId.endsWith(':ff2') ? 'ff2' : 'ff1';
         if (st.q !== undefined) merged[ffKey] = st.q;
         if (u.pinAliases.clk !== undefined) {

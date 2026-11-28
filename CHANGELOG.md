@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-11-28 — Added 74LS73A & 74LS76A Dual JK Flip-Flops
+
+### Added & Updated
+- **IC Catalog & Search (`src/engine/gateCatalog.ts`, `src/engine/icLibraryData.ts`, `src/types/electronics.ts`)**:
+  - Added **`74LS73A`** (`id: '7473'`, display `"7473 / 74LS73A"`, aliases `7473`, `73`, `74LS73`, `74LS73A`, 14-pin DIP, non-standard `VCC = Pin 4`, `GND = Pin 11`).
+  - Added **`74LS76A`** (`id: '7476'`, display `"7476 / 74LS76A"`, aliases `7476`, `76`, `74LS76`, `74LS76A`, 16-pin DIP, non-standard `VCC = Pin 5`, `GND = Pin 13`).
+  - Added `filterICCatalog` and `getICById` alias matching so searches by `"7473"`, `"73"`, `"7476"`, and `"76"` locate both ICs.
+- **Simulation Engine (`src/engine/breadboardEngine.ts`)**:
+  - Added `7473_FF` falling-edge dual JK flip-flop evaluation with active-LOW `/CLR` override, power-up `'X'` state, independent FF1/FF2 units, and TTL floating-input grouping.
+  - Added simultaneous `/PRE=0, /CLR=0 -> (1, 1)` release race detection on `7476_FF` (and `74112_FF` / `7474_FF`), outputting `'X'` and emitting `"Race: preset and clear released together"`.
+- **Inspector & Checklist (`src/views/BreadboardView.tsx`, `src/views/ICLibraryView.tsx`)**:
+  - Surfaced `/CLR` and `/PRE` tie-HIGH guidance in the side-panel wiring checklist and rendered `functionTableNote` (setup/hold limitation and floating input rules) beneath the Function Table without changing scene geometry.
+- **Documentation & Tests (`MODEL.md`, `src/engine/__tests__/breadboardEngine.test.ts`)**:
+  - Added table-driven Vitest verification covering exact pinouts, catalog-driven power pin checks (`4/11` vs `14/7` and `5/13` vs `16/8`), falling-edge JK truth tables across both flip-flops, async `/PRE` & `/CLR` overrides & race warning, independent FFs, divide-by-2 & 0–3 ripple counting, search aliases, and project save/load.
+
 ## 2026-11-28 — Thinner Connecting Wires with Preserved 12px Hit Target
 
 ### Changed

@@ -68,7 +68,7 @@ import {
   shouldToggleFullscreenHotkey,
   syncFullscreenChange,
 } from '../engine/fullscreenController';
-import { IC_LIBRARY, UNVERIFIED_ICS, getICById } from '../engine/icLibraryData';
+import { IC_LIBRARY, UNVERIFIED_ICS, filterICCatalog, getICById } from '../engine/icLibraryData';
 import {
   BREADBOARD_PRESETS,
   loadCustomWireColors,
@@ -1950,18 +1950,7 @@ export function BreadboardView({
 
   // IC-only library filter
   const normalizedQuery = searchTerm.trim().toLowerCase();
-  const filteredICs = IC_LIBRARY.filter((ic) => {
-    const matchesSeries =
-      seriesFilter === 'ALL' ||
-      (seriesFilter === 'TTL' && ic.family.includes('TTL')) ||
-      (seriesFilter === 'CMOS' && ic.family.includes('CMOS'));
-    if (!matchesSeries) return false;
-    if (!normalizedQuery) return true;
-    return [ic.id, ic.number, ic.name, ic.family, ic.category, ic.description]
-      .join(' ')
-      .toLowerCase()
-      .includes(normalizedQuery);
-  });
+  const filteredICs = filterICCatalog(searchTerm, seriesFilter);
 
   // Intelligent connection checklist for selected IC
   const icChecklist = useMemo(() => {
@@ -1969,8 +1958,13 @@ export function BreadboardView({
     const pwr = simResult.poweredICs[selectedComp.id];
     const vccPin = selectedIC.pins.find((p) => p.direction === 'VCC');
     const gndPin = selectedIC.pins.find((p) => p.direction === 'GND');
+    const asyncControlPins = selectedIC.pins.filter(
+      (p) => p.direction === 'INPUT' && p.activeLow && (p.name.includes('/CLR') || p.name.includes('/PRE'))
+    );
     const inputPins = selectedIC.pins.filter(
-      (p) => p.direction === 'INPUT' || p.direction === 'CLOCK'
+      (p) =>
+        (p.direction === 'INPUT' || p.direction === 'CLOCK') &&
+        !asyncControlPins.some((ap) => ap.number === p.number)
     );
     const outputPins = selectedIC.pins.filter((p) => p.direction === 'OUTPUT');
 
@@ -1990,6 +1984,19 @@ export function BreadboardView({
         label: `Pin ${gndPin.number} (${gndPin.name}) connected to GND`,
         done: Boolean(pwr?.hasGnd),
         detail: pwr?.hasGnd ? '0.0V verified' : 'Wire from GND post or blue rail',
+      });
+    }
+    for (const ap of asyncControlPins) {
+      const st = simResult.pinStates[`${selectedComp.id}:${ap.number}`] ?? 'Z';
+      list.push({
+        label: `Pin ${ap.number} (${ap.name}) tied HIGH (+5V) for normal operation`,
+        done: st === '1',
+        detail:
+          st === '1'
+            ? 'Tied HIGH (+5V)'
+            : st === '0'
+              ? 'Held LOW (async override active)'
+              : 'Floating (tie HIGH; TTL floats HIGH with warning)',
       });
     }
     for (const inp of firstInputs) {
@@ -2593,7 +2600,7 @@ export function BreadboardView({
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="font-mono font-bold text-slate-900 dark:text-white">
-                        {ic.number}
+                        {ic.displayName ?? ic.number}
                       </span>
                       <span className="text-[10px] font-mono text-slate-400">
                         {ic.pinCount}p · {ic.family.split(' ')[0]}
@@ -5043,6 +5050,11 @@ export function BreadboardView({
                             </tbody>
                           </table>
                         </div>
+                        {selectedIC.functionTableNote && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                            {selectedIC.functionTableNote}
+                          </p>
+                        )}
                       </div>
                     </div>
                   )}

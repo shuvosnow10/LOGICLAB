@@ -337,6 +337,98 @@ const RAW_IC_CATALOG: ICDefinition[] = [
     practicalExample: '2-bit shift register, divide-by-2 frequency divider (wire 1/Q to 1D), and clock synchronizer.',
   },
   {
+    id: '7473',
+    number: '74LS73A',
+    displayName: '7473 / 74LS73A',
+    aliases: ['7473', '73', '74LS73', '74LS73A'],
+    name: 'Dual Negative-Edge JK Flip-Flop with Clear',
+    family: 'TTL (74LS)',
+    category: 'Flip-Flops',
+    pinCount: 14,
+    description: 'Two independent falling-edge JK flip-flops with active-LOW asynchronous Clear (1/CLR, 2/CLR). Tie /CLR HIGH (+5V) for normal operation. Non-standard power pins: VCC = Pin 4, GND = Pin 11.',
+    datasheetSummary: 'Falling-edge (↓) triggered · Async /CLR · VCC = Pin 4, GND = Pin 11',
+    supplyVoltage: '4.75V – 5.25V',
+    propagationDelay: '20 ns typical',
+    pins: [
+      { number: 1, name: '1CLK', direction: 'CLOCK', description: 'FF1 Clock (Falling Edge ↓)' },
+      { number: 2, name: '1/CLR', direction: 'INPUT', activeLow: true, description: 'FF1 Async Clear (Active LOW — tie HIGH for normal operation)' },
+      { number: 3, name: '1K', direction: 'INPUT', description: 'FF1 K Input (stable before ↓ CLK)' },
+      { number: 4, name: 'VCC', direction: 'VCC', description: 'Supply Voltage (+5V) [Pin 4!]' },
+      { number: 5, name: '2CLK', direction: 'CLOCK', description: 'FF2 Clock (Falling Edge ↓)' },
+      { number: 6, name: '2/CLR', direction: 'INPUT', activeLow: true, description: 'FF2 Async Clear (Active LOW — tie HIGH for normal operation)' },
+      { number: 7, name: '2J', direction: 'INPUT', description: 'FF2 J Input (stable before ↓ CLK)' },
+      { number: 8, name: '2/Q', direction: 'OUTPUT', activeLow: true, description: 'FF2 Complement Output' },
+      { number: 9, name: '2Q', direction: 'OUTPUT', description: 'FF2 True Output' },
+      { number: 10, name: '2K', direction: 'INPUT', description: 'FF2 K Input (stable before ↓ CLK)' },
+      { number: 11, name: 'GND', direction: 'GND', description: 'Ground (0V) [Pin 11!]' },
+      { number: 12, name: '1Q', direction: 'OUTPUT', description: 'FF1 True Output' },
+      { number: 13, name: '1/Q', direction: 'OUTPUT', activeLow: true, description: 'FF1 Complement Output' },
+      { number: 14, name: '1J', direction: 'INPUT', description: 'FF1 J Input (stable before ↓ CLK)' },
+    ],
+    functionTable: {
+      headers: ['/CLR', 'CLK', 'J', 'K', 'Q', '/Q'],
+      rows: [
+        ['0', 'X', 'X', 'X', '0', '1'],
+        ['1', '↓', '0', '0', 'Q0', '/Q0'],
+        ['1', '↓', '0', '1', '0', '1'],
+        ['1', '↓', '1', '0', '1', '0'],
+        ['1', '↓', '1', '1', '/Q0', 'Q0'],
+        ['1', '↑ / 0 / 1', 'X', 'X', 'Q0', '/Q0'],
+      ],
+    },
+    functionTableNote:
+      'Tie /CLR (Pins 2, 6) HIGH (+5V) for normal clocked operation; floating TTL /CLR reads HIGH with a warning. Flip-flops power up at X until cleared or clocked to a known state. Setup and hold times are not modeled; J and K must be stable before the falling edge (↓).',
+    practicalExample: '2-bit ripple counter (wire 1Q Pin 12 to 2CLK Pin 5 with J=K=1) and divide-by-2 stages.',
+  },
+  {
+    id: '7476',
+    number: '74LS76A',
+    displayName: '7476 / 74LS76A',
+    aliases: ['7476', '76', '74LS76', '74LS76A'],
+    name: 'Dual Negative-Edge JK Flip-Flop with Preset & Clear',
+    family: 'TTL (74LS)',
+    category: 'Flip-Flops',
+    pinCount: 16,
+    description: 'Two independent falling-edge JK flip-flops with active-LOW asynchronous Preset (/PRE) and Clear (/CLR). Tie /PRE and /CLR HIGH (+5V) for normal operation. Non-standard power pins: VCC = Pin 5, GND = Pin 13.',
+    datasheetSummary: 'Falling-edge (↓) triggered · Async /PRE & /CLR · VCC = Pin 5, GND = Pin 13',
+    supplyVoltage: '4.75V – 5.25V',
+    propagationDelay: '20 ns typical',
+    pins: [
+      { number: 1, name: '1CLK', direction: 'CLOCK', description: 'FF1 Clock (Falling Edge ↓)' },
+      { number: 2, name: '1/PRE', direction: 'INPUT', activeLow: true, description: 'FF1 Async Preset (Active LOW — tie HIGH for normal operation)' },
+      { number: 3, name: '1/CLR', direction: 'INPUT', activeLow: true, description: 'FF1 Async Clear (Active LOW — tie HIGH for normal operation)' },
+      { number: 4, name: '1J', direction: 'INPUT', description: 'FF1 J Input (stable before ↓ CLK)' },
+      { number: 5, name: 'VCC', direction: 'VCC', description: 'Supply Voltage (+5V) [Pin 5!]' },
+      { number: 6, name: '2CLK', direction: 'CLOCK', description: 'FF2 Clock (Falling Edge ↓)' },
+      { number: 7, name: '2/PRE', direction: 'INPUT', activeLow: true, description: 'FF2 Async Preset (Active LOW — tie HIGH for normal operation)' },
+      { number: 8, name: '2/CLR', direction: 'INPUT', activeLow: true, description: 'FF2 Async Clear (Active LOW — tie HIGH for normal operation)' },
+      { number: 9, name: '2J', direction: 'INPUT', description: 'FF2 J Input (stable before ↓ CLK)' },
+      { number: 10, name: '2/Q', direction: 'OUTPUT', activeLow: true, description: 'FF2 Complement Output' },
+      { number: 11, name: '2Q', direction: 'OUTPUT', description: 'FF2 True Output' },
+      { number: 12, name: '2K', direction: 'INPUT', description: 'FF2 K Input (stable before ↓ CLK)' },
+      { number: 13, name: 'GND', direction: 'GND', description: 'Ground (0V) [Pin 13!]' },
+      { number: 14, name: '1/Q', direction: 'OUTPUT', activeLow: true, description: 'FF1 Complement Output' },
+      { number: 15, name: '1Q', direction: 'OUTPUT', description: 'FF1 True Output' },
+      { number: 16, name: '1K', direction: 'INPUT', description: 'FF1 K Input (stable before ↓ CLK)' },
+    ],
+    functionTable: {
+      headers: ['/PRE', '/CLR', 'CLK', 'J', 'K', 'Q', '/Q'],
+      rows: [
+        ['0', '1', 'X', 'X', 'X', '1', '0'],
+        ['1', '0', 'X', 'X', 'X', '0', '1'],
+        ['0', '0', 'X', 'X', 'X', '1', '1 (non-stable)'],
+        ['1', '1', '↓', '0', '0', 'Q0', '/Q0'],
+        ['1', '1', '↓', '0', '1', '0', '1'],
+        ['1', '1', '↓', '1', '0', '1', '0'],
+        ['1', '1', '↓', '1', '1', '/Q0', 'Q0'],
+        ['1', '1', '↑ / 0 / 1', 'X', 'X', 'Q0', '/Q0'],
+      ],
+    },
+    functionTableNote:
+      'Tie /PRE (Pins 2, 7) and /CLR (Pins 3, 8) HIGH (+5V) for normal clocked operation; floating TTL /PRE or /CLR reads HIGH with a warning. Releasing /PRE=0 and /CLR=0 together yields X with a race warning. Setup and hold times are not modeled; J and K must be stable before the falling edge (↓).',
+    practicalExample: 'Presettable ripple/synchronous counters, shift registers, and toggle dividers.',
+  },
+  {
     id: '74112',
     number: '74LS112',
     name: 'Dual Negative-Edge JK Flip-Flop',
@@ -940,7 +1032,36 @@ export function getICById(id?: string): ICDefinition | undefined {
     (ic) =>
       ic.id.toUpperCase() === norm ||
       ic.number.toUpperCase() === norm ||
+      (ic.aliases?.some((a) => a.toUpperCase() === norm) ?? false) ||
       (norm === '74LS83' && ic.id === '7483') ||
       (norm === '7483A' && ic.id === '7483')
   );
+}
+
+export function filterICCatalog(
+  query: string,
+  seriesFilter: 'ALL' | 'TTL' | 'CMOS' = 'ALL'
+): ICDefinition[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  return IC_LIBRARY.filter((ic) => {
+    const matchesSeries =
+      seriesFilter === 'ALL' ||
+      (seriesFilter === 'TTL' && ic.family.includes('TTL')) ||
+      (seriesFilter === 'CMOS' && ic.family.includes('CMOS'));
+    if (!matchesSeries) return false;
+    if (!normalizedQuery) return true;
+    return [
+      ic.id,
+      ic.number,
+      ic.displayName ?? '',
+      ...(ic.aliases ?? []),
+      ic.name,
+      ic.family,
+      ic.category,
+      ic.description,
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(normalizedQuery);
+  });
 }

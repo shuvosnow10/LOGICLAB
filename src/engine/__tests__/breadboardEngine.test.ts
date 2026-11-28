@@ -9,6 +9,7 @@ import {
 import {
   IC_LIBRARY,
   UNVERIFIED_ICS,
+  filterICCatalog,
   getICById,
   validateICCatalog,
 } from '../gateCatalog';
@@ -1138,7 +1139,7 @@ describe('PART 2 — Dedicated 74LS MSI & Sequential ICs', () => {
   });
 
   it('Missing VCC or GND forces outputs to X and reports exact missing power pin for every Part 2 IC', () => {
-    const part2Ids = ['7474', '74112', '7483', '74138', '74139', '74147', '74148', '74151', '74153', '74157', '7490', '7493'];
+    const part2Ids = ['7473', '7474', '7476', '74112', '7483', '74138', '74139', '74147', '74148', '74151', '74153', '74157', '7490', '7493'];
     const t = createDefaultTrainerState();
     for (const icId of part2Ids) {
       const { comp, icDef, wires, vccPin, gndPin } = setupPoweredSingleIC(icId, 10);
@@ -1166,5 +1167,391 @@ describe('PART 2 — Dedicated 74LS MSI & Sequential ICs', () => {
     }
   });
 });
+
+describe('74LS73A & 74LS76A Dual JK Flip-Flop catalog, power pins, behavior & search', () => {
+  it.each([
+    {
+      query: '7473',
+      expectedId: '7473',
+      expectedNumber: '74LS73A',
+      expectedDisplay: '7473 / 74LS73A',
+      pinCount: 14,
+      vccPin: 4,
+      gndPin: 11,
+      expectedPins: [
+        [1, '1CLK'],
+        [2, '1/CLR'],
+        [3, '1K'],
+        [4, 'VCC'],
+        [5, '2CLK'],
+        [6, '2/CLR'],
+        [7, '2J'],
+        [8, '2/Q'],
+        [9, '2Q'],
+        [10, '2K'],
+        [11, 'GND'],
+        [12, '1Q'],
+        [13, '1/Q'],
+        [14, '1J'],
+      ] as const,
+    },
+    {
+      query: '7476',
+      expectedId: '7476',
+      expectedNumber: '74LS76A',
+      expectedDisplay: '7476 / 74LS76A',
+      pinCount: 16,
+      vccPin: 5,
+      gndPin: 13,
+      expectedPins: [
+        [1, '1CLK'],
+        [2, '1/PRE'],
+        [3, '1/CLR'],
+        [4, '1J'],
+        [5, 'VCC'],
+        [6, '2CLK'],
+        [7, '2/PRE'],
+        [8, '2/CLR'],
+        [9, '2J'],
+        [10, '2/Q'],
+        [11, '2Q'],
+        [12, '2K'],
+        [13, 'GND'],
+        [14, '1/Q'],
+        [15, '1Q'],
+        [16, '1K'],
+      ] as const,
+    },
+  ])(
+    'catalog entry for $expectedNumber matches exact pinout, pinCount=$pinCount, VCC=$vccPin, GND=$gndPin',
+    ({ query, expectedId, expectedNumber, expectedDisplay, pinCount, vccPin, gndPin, expectedPins }) => {
+      const ic = getICById(query)!;
+      expect(ic).toBeDefined();
+      expect(ic.id).toBe(expectedId);
+      expect(ic.number).toBe(expectedNumber);
+      expect(ic.displayName).toBe(expectedDisplay);
+      expect(ic.pinCount).toBe(pinCount);
+      expect(ic.pins).toHaveLength(pinCount);
+      expect(ic.pins.find((p) => p.direction === 'VCC')?.number).toBe(vccPin);
+      expect(ic.pins.find((p) => p.direction === 'GND')?.number).toBe(gndPin);
+      for (const [num, name] of expectedPins) {
+        expect(ic.pins.find((p) => p.number === num)?.name).toBe(name);
+      }
+      expect(ic.functionTableNote).toMatch(/Setup and hold times are not modeled/i);
+    }
+  );
+
+  it.each([
+    { icId: '7473', wrongVcc: 14, wrongGnd: 7, rightVcc: 4, rightGnd: 11, qPin: 12 },
+    { icId: '7476', wrongVcc: 16, wrongGnd: 8, rightVcc: 5, rightGnd: 13, qPin: 15 },
+  ])(
+    '$icId reads power pins from catalog: works on $rightVcc/$rightGnd, errors naming $rightVcc/$rightGnd when powered on corner pins $wrongVcc/$wrongGnd',
+    ({ icId, wrongVcc, wrongGnd, rightVcc, rightGnd, qPin }) => {
+      const comp: BreadboardComponent = {
+        id: `pwr-test-${icId}`,
+        kind: 'IC',
+        icId,
+        label: `U: ${icId}`,
+        col: 10,
+        row: 'E',
+      };
+      const t = createDefaultTrainerState();
+
+      // Powering corner pins instead of catalog power pins must fail & name real power pins
+      const wrongWires: BreadboardWire[] = [
+        { id: 'w-wrong-vcc', from: 'P:VCC_POST', to: pinHole(comp, wrongVcc), color: '#EF4444' },
+        { id: 'w-wrong-gnd', from: 'P:GND_POST', to: pinHole(comp, wrongGnd), color: '#334155' },
+      ];
+      const wrongSim = simulateBreadboard([comp], wrongWires, true, false, t);
+      expect(wrongSim.poweredICs[comp.id]).toEqual({ hasVcc: false, hasGnd: false });
+      expect(wrongSim.pinStates[`${comp.id}:${qPin}`]).toBe('X');
+      const pwrMsg = wrongSim.diagnostics.find((d) => d.id === `pwr-${comp.id}`)?.message ?? '';
+      expect(pwrMsg).toContain(`Pin ${rightVcc}`);
+      expect(pwrMsg).toContain(`Pin ${rightGnd}`);
+
+      // Powering catalog pins works cleanly
+      const rightWires: BreadboardWire[] = [
+        { id: 'w-right-vcc', from: 'P:VCC_POST', to: pinHole(comp, rightVcc), color: '#EF4444' },
+        { id: 'w-right-gnd', from: 'P:GND_POST', to: pinHole(comp, rightGnd), color: '#334155' },
+      ];
+      const rightSim = simulateBreadboard([comp], rightWires, true, false, t);
+      expect(rightSim.poweredICs[comp.id]).toEqual({ hasVcc: true, hasGnd: true });
+      expect(rightSim.diagnostics.find((d) => d.id === `pwr-${comp.id}`)).toBeUndefined();
+    }
+  );
+
+  const jkCases: { startQ: '0' | '1'; jVal: '0' | '1'; kVal: '0' | '1'; expectedQ: '0' | '1' }[] = [
+    { startQ: '0', jVal: '0', kVal: '0', expectedQ: '0' },
+    { startQ: '0', jVal: '0', kVal: '1', expectedQ: '0' },
+    { startQ: '0', jVal: '1', kVal: '0', expectedQ: '1' },
+    { startQ: '0', jVal: '1', kVal: '1', expectedQ: '1' },
+    { startQ: '1', jVal: '0', kVal: '0', expectedQ: '1' },
+    { startQ: '1', jVal: '0', kVal: '1', expectedQ: '0' },
+    { startQ: '1', jVal: '1', kVal: '0', expectedQ: '1' },
+    { startQ: '1', jVal: '1', kVal: '1', expectedQ: '0' },
+  ];
+
+  const ffUnits = [
+    { icId: '7473', ff: 'FF1', clk: 1, clr: 2, pre: null as number | null, j: 14, k: 3, q: 12, qn: 13 },
+    { icId: '7473', ff: 'FF2', clk: 5, clr: 6, pre: null as number | null, j: 7, k: 10, q: 9, qn: 8 },
+    { icId: '7476', ff: 'FF1', clk: 1, clr: 3, pre: 2, j: 4, k: 16, q: 15, qn: 14 },
+    { icId: '7476', ff: 'FF2', clk: 6, clr: 8, pre: 7, j: 9, k: 12, q: 11, qn: 10 },
+  ];
+
+  it.each(
+    ffUnits.flatMap((unit) => jkCases.map((tc) => ({ ...unit, ...tc })))
+  )(
+    '$icId $ff falling-edge JK: startQ=$startQ, J=$jVal, K=$kVal -> Q=$expectedQ (no change on rising edge)',
+    ({ icId, clk, clr, pre, j, k, q, qn, startQ, jVal, kVal, expectedQ }) => {
+      const { comp, wires } = setupPoweredSingleIC(icId, 10);
+      wirePinsToSwitches(comp, wires, {
+        [j]: 0,
+        [k]: 1,
+        [clr]: 2,
+        ...(pre !== null ? { [pre]: 3 } : {}),
+      });
+      wires.push({ id: 'w-clk', from: 'P:CLK_OUT', to: pinHole(comp, clk), color: '#F8FAFC' });
+
+      const t = createDefaultTrainerState();
+      // Power-up starts at X before any clear/preset/clock
+      t.switches[2] = '1'; // /CLR = 1
+      t.switches[3] = '1'; // /PRE = 1
+      t.switches[0] = '0';
+      t.switches[1] = '0';
+      t.clockState = '0';
+      let sim = simulateBreadboard([comp], wires, true, false, t);
+      expect(sim.pinStates[`${comp.id}:${q}`]).toBe('X');
+      expect(sim.pinStates[`${comp.id}:${qn}`]).toBe('X');
+
+      // Establish startQ using falling edge with J/K = (1,0) or (0,1)
+      t.clockState = '1';
+      t.switches[0] = startQ;
+      t.switches[1] = startQ === '1' ? '0' : '1';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      t.clockState = '0';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      expect(sim.pinStates[`${comp.id}:${q}`]).toBe(startQ);
+      expect(sim.pinStates[`${comp.id}:${qn}`]).toBe(startQ === '1' ? '0' : '1');
+
+      // Apply test J, K then rising edge (0 -> 1): Q must NOT change
+      t.switches[0] = jVal;
+      t.switches[1] = kVal;
+      t.clockState = '1';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      expect(sim.pinStates[`${comp.id}:${q}`]).toBe(startQ);
+      expect(sim.pinStates[`${comp.id}:${qn}`]).toBe(startQ === '1' ? '0' : '1');
+
+      // Falling edge (1 -> 0): Q must update to expectedQ and /Q = ~Q
+      t.clockState = '0';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      expect(sim.pinStates[`${comp.id}:${q}`]).toBe(expectedQ);
+      expect(sim.pinStates[`${comp.id}:${qn}`]).toBe(expectedQ === '1' ? '0' : '1');
+    }
+  );
+
+  it('74LS73A /CLR overrides clock and floating /CLR reads HIGH with TTL warning', () => {
+    const { comp, wires } = setupPoweredSingleIC('7473', 10);
+    // Wire FF1 J=1, K=0, CLK, leave 1/CLR (pin 2) floating first
+    wirePinsToSwitches(comp, wires, { 14: 0, 3: 1 });
+    wires.push({ id: 'w-clk', from: 'P:CLK_OUT', to: pinHole(comp, 1), color: '#F8FAFC' });
+
+    const t = createDefaultTrainerState();
+    t.switches[0] = '1';
+    t.switches[1] = '0';
+    t.clockState = '1';
+    let sim = simulateBreadboard([comp], wires, true, false, t);
+    t.clockState = '0';
+    sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+    // Floating 1/CLR (pin 2) floats HIGH so FF1 sets to 1 with floating TTL warning
+    expect(sim.pinStates[`${comp.id}:12`]).toBe('1');
+    expect(sim.diagnostics.find((d) => d.id === `float-${comp.id}`)?.message).toContain('Pin 2 (1/CLR)');
+
+    // Now wire 1/CLR to SW_2 and pull LOW -> overrides clock (even while J=1, K=0, falling edge)
+    wires.push({ id: 'w-clr', from: 'P:SW_2', to: pinHole(comp, 2), color: '#3B82F6' });
+    t.switches[2] = '0';
+    t.clockState = '1';
+    sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+    t.clockState = '0';
+    sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+    expect(sim.pinStates[`${comp.id}:12`]).toBe('0');
+    expect(sim.pinStates[`${comp.id}:13`]).toBe('1');
+  });
+
+  it('74LS76A async /PRE and /CLR override clock, both LOW gives Q=1,/Q=1, and releasing together gives X + race warning', () => {
+    const { comp, wires } = setupPoweredSingleIC('7476', 10);
+    wirePinsToSwitches(comp, wires, { 4: 0, 16: 1, 2: 2, 3: 3 });
+    wires.push({ id: 'w-clk', from: 'P:CLK_OUT', to: pinHole(comp, 1), color: '#F8FAFC' });
+
+    const t = createDefaultTrainerState();
+    // Keep J=0, K=1 (would force Q=0 on falling clock), drive /PRE=0, /CLR=1 -> Q=1, /Q=0
+    t.switches[0] = '0';
+    t.switches[1] = '1';
+    t.switches[2] = '0'; // 1/PRE LOW
+    t.switches[3] = '1'; // 1/CLR HIGH
+    t.clockState = '1';
+    let sim = simulateBreadboard([comp], wires, true, false, t);
+    t.clockState = '0';
+    sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+    expect(sim.pinStates[`${comp.id}:15`]).toBe('1');
+    expect(sim.pinStates[`${comp.id}:14`]).toBe('0');
+
+    // /PRE=1, /CLR=0 -> Q=0, /Q=1
+    t.switches[2] = '1';
+    t.switches[3] = '0';
+    sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+    expect(sim.pinStates[`${comp.id}:15`]).toBe('0');
+    expect(sim.pinStates[`${comp.id}:14`]).toBe('1');
+
+    // Both LOW (/PRE=0, /CLR=0) -> non-stable Q=1, /Q=1
+    t.switches[2] = '0';
+    t.switches[3] = '0';
+    sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+    expect(sim.pinStates[`${comp.id}:15`]).toBe('1');
+    expect(sim.pinStates[`${comp.id}:14`]).toBe('1');
+
+    // Release both together (/PRE=1, /CLR=1) -> X + warning "Race: preset and clear released together"
+    t.switches[2] = '1';
+    t.switches[3] = '1';
+    sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+    expect(sim.pinStates[`${comp.id}:15`]).toBe('X');
+    expect(sim.pinStates[`${comp.id}:14`]).toBe('X');
+    expect(sim.raceDetected).toBe(true);
+    expect(sim.diagnostics.some((d) => d.message === 'Race: preset and clear released together')).toBe(true);
+  });
+
+  it('two flip-flops inside one IC (74LS73A and 74LS76A) operate independently', () => {
+    for (const cfg of [
+      { icId: '7473', f1: { clk: 1, clr: 2, j: 14, k: 3, q: 12 }, f2: { clk: 5, clr: 6, j: 7, k: 10, q: 9 } },
+      { icId: '7476', f1: { clk: 1, clr: 3, pre: 2, j: 4, k: 16, q: 15 }, f2: { clk: 6, clr: 8, pre: 7, j: 9, k: 12, q: 11 } },
+    ]) {
+      const { comp, wires } = setupPoweredSingleIC(cfg.icId, 10);
+      wirePinsToSwitches(comp, wires, {
+        [cfg.f1.clk]: 0,
+        [cfg.f1.j]: 1,
+        [cfg.f1.k]: 2,
+        [cfg.f1.clr]: 3,
+        [cfg.f2.clk]: 4,
+        [cfg.f2.j]: 5,
+        [cfg.f2.k]: 6,
+        [cfg.f2.clr]: 7,
+        ...('pre' in cfg.f1 && cfg.f1.pre ? { [cfg.f1.pre]: 8, [cfg.f2.pre!]: 8 } : {}),
+      });
+      const t = createDefaultTrainerState();
+      t.switches[3] = '1';
+      t.switches[7] = '1';
+      t.switches[8] = '1';
+      // Clear FF1 via async /CLR=0 while clocking FF2 to 1
+      t.switches[3] = '0';
+      t.switches[4] = '1';
+      t.switches[5] = '1';
+      t.switches[6] = '0';
+      let sim = simulateBreadboard([comp], wires, true, false, t);
+      t.switches[4] = '0';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      expect(sim.pinStates[`${comp.id}:${cfg.f1.q}`]).toBe('0');
+      expect(sim.pinStates[`${comp.id}:${cfg.f2.q}`]).toBe('1');
+
+      // Clock FF1 to 1 without pulsing FF2 clock -> FF2 stays 1, FF1 becomes 1; then toggle FF1 to 0 -> FF2 still 1
+      t.switches[3] = '1';
+      t.switches[0] = '1';
+      t.switches[1] = '1';
+      t.switches[2] = '1';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      t.switches[0] = '0';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      expect(sim.pinStates[`${comp.id}:${cfg.f1.q}`]).toBe('1');
+      expect(sim.pinStates[`${comp.id}:${cfg.f2.q}`]).toBe('1');
+    }
+  });
+
+  it('74LS73A toggle divide-by-2 and 2-bit ripple counter (1Q Pin 12 -> 2CLK Pin 5) counts 0..3 and wraps', () => {
+    const { comp, wires } = setupPoweredSingleIC('7473', 10);
+    // J1=14, K1=3, J2=7, K2=10 tied HIGH; 1/CLR=2, 2/CLR=6 wired to SW_0; CLK_OUT -> 1CLK (1); 1Q (12) -> 2CLK (5)
+    wires.push(
+      { id: 'w-j1', from: 'P:HIGH_SOCK', to: pinHole(comp, 14), color: '#EF4444' },
+      { id: 'w-k1', from: 'P:HIGH_SOCK', to: pinHole(comp, 3), color: '#EF4444' },
+      { id: 'w-j2', from: 'P:HIGH_SOCK', to: pinHole(comp, 7), color: '#EF4444' },
+      { id: 'w-k2', from: 'P:HIGH_SOCK', to: pinHole(comp, 10), color: '#EF4444' },
+      { id: 'w-clr1', from: 'P:SW_0', to: pinHole(comp, 2), color: '#3B82F6' },
+      { id: 'w-clr2', from: 'P:SW_0', to: pinHole(comp, 6), color: '#3B82F6' },
+      { id: 'w-clk', from: 'P:CLK_OUT', to: pinHole(comp, 1), color: '#F8FAFC' },
+      { id: 'w-cascade', from: pinHole(comp, 12), to: pinHole(comp, 5), color: '#00E5A0' }
+    );
+    const read2Bit = (s: ReturnType<typeof simulateBreadboard>) =>
+      (s.pinStates[`${comp.id}:12`] === '1' ? 1 : 0) +
+      (s.pinStates[`${comp.id}:9`] === '1' ? 2 : 0);
+
+    const t = createDefaultTrainerState();
+    // Reset both FFs to 0 via /CLR=0
+    t.switches[0] = '0';
+    t.clockState = '0';
+    let sim = simulateBreadboard([comp], wires, true, false, t);
+    expect(read2Bit(sim)).toBe(0);
+
+    // Release /CLR and run 6 full falling-edge clock cycles: Q1 toggles every cycle (divide-by-2), 2-bit count 0->1->2->3->0->1->2
+    t.switches[0] = '1';
+    for (let step = 1; step <= 6; step++) {
+      t.clockState = '1';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      // Rising edge must hold current count
+      expect(read2Bit(sim)).toBe((step - 1) % 4);
+      t.clockState = '0';
+      sim = simulateBreadboard([comp], wires, true, false, t, sim.nextMemory);
+      expect(read2Bit(sim)).toBe(step % 4);
+    }
+  });
+
+  it.each([
+    { query: '7473', expectedNumber: '74LS73A' },
+    { query: '73', expectedNumber: '74LS73A' },
+    { query: '74LS73', expectedNumber: '74LS73A' },
+    { query: '74LS73A', expectedNumber: '74LS73A' },
+    { query: '7476', expectedNumber: '74LS76A' },
+    { query: '76', expectedNumber: '74LS76A' },
+    { query: '74LS76', expectedNumber: '74LS76A' },
+    { query: '74LS76A', expectedNumber: '74LS76A' },
+  ])('search finds $expectedNumber when querying "$query"', ({ query, expectedNumber }) => {
+    const results = filterICCatalog(query);
+    expect(results.some((ic) => ic.number === expectedNumber)).toBe(true);
+    expect(getICById(query)?.number).toBe(expectedNumber);
+  });
+
+  it('save/load preserves 74LS73A and 74LS76A circuits cleanly', () => {
+    const store: Record<string, string> = {};
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => {
+        store[k] = v;
+      },
+      removeItem: (k: string) => {
+        delete store[k];
+      },
+    });
+    const project: SavedProject = {
+      id: 'proj-jk-test',
+      name: 'JK Lab',
+      description: '74LS73A + 74LS76A persistence check',
+      mode: 'breadboard',
+      createdAt: '2026-11-28T00:00:00.000Z',
+      updatedAt: '2026-11-28T00:00:00.000Z',
+      components: [
+        { id: 'c73', kind: 'IC', icId: '7473', label: 'U1: 74LS73A', col: 10, row: 'E' },
+        { id: 'c76', kind: 'IC', icId: '7476', label: 'U2: 74LS76A', col: 25, row: 'E' },
+      ],
+      wires: [
+        { id: 'w1', from: 'P:VCC_POST', to: 'T:13:J', color: '#EF4444' },
+        { id: 'w2', from: 'P:GND_POST', to: 'T:13:A', color: '#334155' },
+      ],
+      powerOn: true,
+      trainerState: createDefaultTrainerState(),
+    };
+    saveProjects([project]);
+    const loaded = loadProjects();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].components.map((c) => c.icId)).toEqual(['7473', '7476']);
+    vi.unstubAllGlobals();
+  });
+});
+
 
 

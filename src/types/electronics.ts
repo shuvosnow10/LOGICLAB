@@ -43,6 +43,8 @@ export type ICFamily = 'TTL (74LS)' | 'CMOS (CD4000)';
 export interface ICDefinition {
   id: string;
   number: string;
+  displayName?: string;
+  aliases?: string[];
   name: string;
   family: ICFamily;
   category:
@@ -61,6 +63,7 @@ export interface ICDefinition {
     headers: string[];
     rows: string[][];
   };
+  functionTableNote?: string;
   practicalExample: string;
 }
 

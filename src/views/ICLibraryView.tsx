@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, Search } from 'lucide-react';
-import { IC_LIBRARY } from '../engine/icLibraryData';
+import { IC_LIBRARY, filterICCatalog } from '../engine/icLibraryData';
 import { DipICPinoutDiagram } from '../components/LogicSymbols';
 import { ICDefinition } from '../types/electronics';
 
@@ -14,16 +14,9 @@ export function ICLibraryView({ onLoadICInBreadboard }: ICLibraryViewProps) {
   const [selectedId, setSelectedId] = useState(IC_LIBRARY[0].id);
   const [highlightPin, setHighlightPin] = useState<number | null>(null);
 
-  const filtered = IC_LIBRARY.filter((ic) => {
-    const matchesFamily = familyFilter === 'ALL' || ic.family === familyFilter;
-    const q = search.toLowerCase();
-    const matchesQuery =
-      ic.id.includes(q) ||
-      ic.number.toLowerCase().includes(q) ||
-      ic.name.toLowerCase().includes(q) ||
-      ic.category.toLowerCase().includes(q);
-    return matchesFamily && matchesQuery;
-  });
+  const seriesArg =
+    familyFilter === 'ALL' ? 'ALL' : familyFilter.includes('TTL') ? 'TTL' : 'CMOS';
+  const filtered = filterICCatalog(search, seriesArg);
 
   const selectedIC =
     IC_LIBRARY.find((ic) => ic.id === selectedId) ?? filtered[0] ?? IC_LIBRARY[0];
@@ -93,7 +86,7 @@ export function ICLibraryView({ onLoadICInBreadboard }: ICLibraryViewProps) {
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
-                  {ic.number}
+                  {ic.displayName ?? ic.number}
                 </span>
                 <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                   {ic.pinCount}-pin · {ic.family.split(' ')[0]}
@@ -206,6 +199,11 @@ export function ICLibraryView({ onLoadICInBreadboard }: ICLibraryViewProps) {
                   </tbody>
                 </table>
               </div>
+              {selectedIC.functionTableNote && (
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {selectedIC.functionTableNote}
+                </p>
+              )}
               <div className="pt-2">
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                   Practical Circuit Application

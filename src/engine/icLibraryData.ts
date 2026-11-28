@@ -1,6 +1,7 @@
 export {
   IC_LIBRARY,
   UNVERIFIED_ICS,
+  filterICCatalog,
   getICById,
   validateICCatalog,
 } from './gateCatalog';
