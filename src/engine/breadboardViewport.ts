@@ -276,22 +276,41 @@ export function pinchZoomAndPan(params: {
 
 /**
  * Returns SVG-space label font sizes and wire stroke widths so that
- * labels remain >= 12px effective and wire strokes remain >= 3px effective
- * at Fit zoom and across normal zoom ranges without blowing up when zoomed in.
+ * labels remain >= 12px effective and visible wire strokes stay ~2.5px at Fit
+ * zoom (within 1.5px–5px on screen from 25% to 400% zoom), while keeping the
+ * invisible hit stroke at least 12px wide on screen at every zoom level.
  */
+export const WIRE_STROKE_TARGET_PX = 2.5;
+export const WIRE_STROKE_MIN_SVG = 1.15;
+export const WIRE_STROKE_MAX_SVG = 6.0;
+export const WIRE_OUTLINE_SCALE = 1.5;
+export const WIRE_HIT_MIN_SCREEN_PX = 12;
+export const WIRE_HIT_MIN_SVG = 16.4;
+
 export function getZoomAdaptiveMetrics(zoom: number): {
   labelFontSize: number;
   wireStrokeWidth: number;
   wireOutlineWidth: number;
+  wireHitWidth: number;
 } {
   const safeZoom = Math.max(MIN_ZOOM, zoom);
   const labelFontSize = clamp(12.6 / safeZoom, 9.5, 24);
-  const wireStrokeWidth = clamp(4.0 / safeZoom, 3.0, 7.5);
-  const wireOutlineWidth = wireStrokeWidth + 2.4;
+  const wireStrokeWidth = clamp(
+    WIRE_STROKE_TARGET_PX / safeZoom,
+    WIRE_STROKE_MIN_SVG,
+    WIRE_STROKE_MAX_SVG
+  );
+  const wireOutlineWidth = wireStrokeWidth * WIRE_OUTLINE_SCALE;
+  const wireHitWidth = Math.max(
+    WIRE_HIT_MIN_SVG,
+    wireOutlineWidth + 10,
+    WIRE_HIT_MIN_SCREEN_PX / safeZoom
+  );
   return {
     labelFontSize,
     wireStrokeWidth,
     wireOutlineWidth,
+    wireHitWidth,
   };
 }
 

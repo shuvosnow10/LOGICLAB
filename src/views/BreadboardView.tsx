@@ -2018,7 +2018,7 @@ export function BreadboardView({
     return list;
   }, [selectedComp, selectedIC, simResult, wires]);
 
-  const { labelFontSize, wireStrokeWidth, wireOutlineWidth } = useMemo(
+  const { labelFontSize, wireStrokeWidth, wireOutlineWidth, wireHitWidth } = useMemo(
     () => getZoomAdaptiveMetrics(view.zoom),
     [view.zoom]
   );
@@ -4439,6 +4439,7 @@ export function BreadboardView({
                         p2={p2}
                         wireOutlineWidth={wireOutlineWidth}
                         wireStrokeWidth={wireStrokeWidth}
+                        wireHitWidth={wireHitWidth}
                         plugRadius={plugRadius}
                         isSelected={isSelected}
                         powerOn={powerOn}

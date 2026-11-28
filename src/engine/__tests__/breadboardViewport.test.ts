@@ -217,11 +217,11 @@ describe('breadboardViewport pure view math', () => {
     expect(boardAtNext.y).toBeCloseTo(boardAtPrev.y, 4);
   });
 
-  it('keeps effective label size >= 12px and wire stroke >= 3px at Fit zoom', () => {
+  it('keeps effective label size >= 12px and wire stroke ~2.5px at Fit zoom', () => {
     const fit1366 = computeFitView(1260, 580, BOARD_W, BOARD_H);
     const metrics = getZoomAdaptiveMetrics(fit1366.zoom);
     expect(metrics.labelFontSize * fit1366.zoom).toBeGreaterThanOrEqual(12);
-    expect(metrics.wireStrokeWidth * fit1366.zoom).toBeGreaterThanOrEqual(3);
+    expect(metrics.wireStrokeWidth * fit1366.zoom).toBeCloseTo(2.5, 2);
   });
 
   it('refits automatically on resize / fullscreen toggle when in Fit state', () => {
@@ -316,6 +316,21 @@ describe('breadboardViewport pure view math', () => {
     expect(shrunk.zoom).toBeCloseTo(manualZoom, 5);
     expect((prevW / 2 - shrunk.pan.x) / shrunk.zoom).toBeCloseTo(targetCenterX, 4);
     expect((prevH / 2 - shrunk.pan.y) / shrunk.zoom).toBeCloseTo(targetCenterY, 4);
+  });
+
+  it('keeps visible wire stroke within 1.5–5 px and hit stroke >= 12 px at 25%, 100%, and 400% zoom', () => {
+    for (const zoom of [0.25, 1.0, 4.0]) {
+      const metrics = getZoomAdaptiveMetrics(zoom);
+      const visibleStrokePx = metrics.wireStrokeWidth * zoom;
+      const renderedCorePx = metrics.wireStrokeWidth * 1.06 * zoom;
+      const hitStrokePx = metrics.wireHitWidth * zoom;
+
+      expect(visibleStrokePx).toBeGreaterThanOrEqual(1.5);
+      expect(visibleStrokePx).toBeLessThanOrEqual(5);
+      expect(renderedCorePx).toBeGreaterThanOrEqual(1.5);
+      expect(renderedCorePx).toBeLessThanOrEqual(5);
+      expect(hitStrokePx).toBeGreaterThanOrEqual(12);
+    }
   });
 });
 

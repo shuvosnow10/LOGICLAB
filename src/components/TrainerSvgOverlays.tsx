@@ -90,6 +90,7 @@ export function WireCableGraphic({
   p2,
   wireOutlineWidth,
   wireStrokeWidth,
+  wireHitWidth,
   plugRadius,
   isSelected,
   powerOn,
@@ -104,6 +105,7 @@ export function WireCableGraphic({
   p2: { x: number; y: number };
   wireOutlineWidth: number;
   wireStrokeWidth: number;
+  wireHitWidth?: number;
   plugRadius: number;
   isSelected: boolean;
   powerOn: boolean;
@@ -121,7 +123,7 @@ export function WireCableGraphic({
       className="cursor-pointer"
     >
       {/* Generous invisible hit area */}
-      <path d={pathD} fill="none" stroke="transparent" strokeWidth={wireOutlineWidth + 10} />
+      <path d={pathD} fill="none" stroke="transparent" strokeWidth={wireHitWidth ?? wireOutlineWidth + 10} />
 
       {/* Drop shadow for 3D cable lift */}
       <path

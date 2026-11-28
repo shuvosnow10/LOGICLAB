@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-11-28 — Thinner Connecting Wires with Preserved 12px Hit Target
+
+### Changed
+- **Visible Wire Thickness & Proportional Outline (`src/engine/breadboardViewport.ts`, `src/components/TrainerSvgOverlays.tsx`, `src/views/BreadboardView.tsx`)**:
+  - Reduced `WIRE_STROKE_TARGET_PX` from `4.0` to `2.5` and SVG clamp range from `[3.0, 7.5]` to `[1.15, 6.0]` so visible wires render at ~`2.5 px` at Fit zoom and remain within `1.5 px`–`5 px` on screen across `25%`–`400%` zoom.
+  - Scaled `wireOutlineWidth` proportionally (`wireStrokeWidth * 1.5`, replacing `wireStrokeWidth + 2.4`).
+  - Added `wireHitWidth = Math.max(16.4, wireOutlineWidth + 10, 12 / safeZoom)` and wired it into `WireCableGraphic` so the invisible click/hit stroke stays at least `12 px` on screen at `25%`, `100%`, and `400%` zoom.
+- **Tests (`src/engine/__tests__/breadboardViewport.test.ts`)**:
+  - Updated Fit-zoom wire metric assertion and added coverage checking `1.5–5 px` visible stroke and `>= 12 px` hit stroke at `25%`, `100%`, and `400%` zoom.
+
 ## 2026-11-28 — Reliable Breadboard Full-Screen & Focus Mode
 
 ### Fixed & Added
