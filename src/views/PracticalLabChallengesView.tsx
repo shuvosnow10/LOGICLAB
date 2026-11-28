@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowRight,
   Award,
   CheckCircle2,
@@ -13,9 +15,17 @@ import {
 } from 'lucide-react';
 import { CHALLENGES, UNIVERSITY_EXPERIMENTS } from '../engine/experimentsData';
 import { analyzeBooleanExpression } from '../engine/booleanEngine';
+import {
+  EXPERIMENT_GROUPS,
+  EXPERIMENT_LIBRARY,
+  getExperimentById,
+} from '../engine/experimentChecker';
+import { ExperimentDomain } from '../engine/experimentTypes';
 import { BREADBOARD_PRESETS, BreadboardPreset, LabSettings } from '../engine/presetsAndStorage';
+import { GateDiagramCard, StateDiagramCard } from '../components/ExperimentVisuals';
 import {
   ChallengeProgress,
+  ExperimentTier,
   LabNotebookEntry,
   SavedProject,
 } from '../types/electronics';
@@ -24,18 +34,34 @@ export function PracticalLabView({
   notebook,
   onSaveNotebookEntry,
   onLoadPreset,
+  onOpenExperimentInBreadboard,
 }: {
   notebook: Record<string, LabNotebookEntry>;
   onSaveNotebookEntry: (entry: LabNotebookEntry) => void;
   onLoadPreset: (preset: BreadboardPreset) => void;
+  onOpenExperimentInBreadboard?: (experimentId: string) => void;
 }) {
-  const [selectedId, setSelectedId] = useState(UNIVERSITY_EXPERIMENTS[0].id);
-  const exp =
-    UNIVERSITY_EXPERIMENTS.find((e) => e.id === selectedId) ??
+  const [catalogMode, setCatalogMode] = useState<'dual' | 'classic'>('dual');
+  const [domainFilter, setDomainFilter] = useState<'ALL' | ExperimentDomain>('ALL');
+  const [tierFilter, setTierFilter] = useState<'ALL' | ExperimentTier>('ALL');
+  const [selectedExpId, setSelectedExpId] = useState<string>(
+    EXPERIMENT_LIBRARY[0].id
+  );
+  const [selectedClassicId, setSelectedClassicId] = useState(
+    UNIVERSITY_EXPERIMENTS[0].id
+  );
+
+  const activeDualExp = getExperimentById(selectedExpId) ?? EXPERIMENT_LIBRARY[0];
+  const activeDualGroup =
+    EXPERIMENT_GROUPS.find((g) => g.groupId === activeDualExp.groupId) ??
+    EXPERIMENT_GROUPS[0];
+  const classicExp =
+    UNIVERSITY_EXPERIMENTS.find((e) => e.id === selectedClassicId) ??
     UNIVERSITY_EXPERIMENTS[0];
 
-  const existing = notebook[exp.id] ?? {
-    experimentId: exp.id,
+  const activeId = catalogMode === 'dual' ? activeDualExp.id : classicExp.id;
+  const existing = notebook[activeId] ?? {
+    experimentId: activeId,
     completed: false,
     observations: '',
     recordedTable: {},
@@ -48,209 +74,603 @@ export function PracticalLabView({
   const [completed, setCompleted] = useState(existing.completed);
   const [savedFlag, setSavedFlag] = useState(false);
 
-  const selectExp = (id: string) => {
-    setSelectedId(id);
+  const syncNotebookDraft = (id: string) => {
     const next = notebook[id];
     setObservations(next?.observations ?? '');
     setConclusion(next?.conclusion ?? '');
     setCompleted(next?.completed ?? false);
   };
 
+  const handleSelectDual = (id: string) => {
+    setSelectedExpId(id);
+    syncNotebookDraft(id);
+  };
+
+  const handleSelectClassic = (id: string) => {
+    setSelectedClassicId(id);
+    syncNotebookDraft(id);
+  };
+
   const handleSave = (markComplete?: boolean) => {
     const finalComplete = markComplete ?? completed;
     setCompleted(finalComplete);
     onSaveNotebookEntry({
-      experimentId: exp.id,
+      experimentId: activeId,
       completed: finalComplete,
       observations,
       recordedTable: existing.recordedTable,
       conclusion,
       updatedAt: new Date().toISOString(),
+      lastCheckResult: existing.lastCheckResult,
+      waveformSnapshot: existing.waveformSnapshot,
     });
     setSavedFlag(true);
     setTimeout(() => setSavedFlag(false), 1800);
   };
 
+  const filteredGroups = EXPERIMENT_GROUPS.filter(
+    (g) =>
+      (domainFilter === 'ALL' || g.domain === domainFilter) &&
+      (tierFilter === 'ALL' || g.tier === tierFilter)
+  );
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-          University Digital System Design Laboratory
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          Structured practical experiments with pin configurations, breadboard wiring guides, and a
-          persistent virtual lab notebook.
-        </p>
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+            University Digital System Design Laboratory
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Dual-mode Combinational &amp; Sequential experiments (Basic Gates vs. Dedicated IC), live
+            automated verification, waveform snapshots, and persistent virtual lab notebook.
+          </p>
+        </div>
+        <div className="inline-flex p-1 rounded-lg bg-slate-200/80 dark:bg-[#111827] border border-slate-300 dark:border-slate-800 self-start">
+          <button
+            type="button"
+            onClick={() => {
+              setCatalogMode('dual');
+              syncNotebookDraft(activeDualExp.id);
+            }}
+            className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+              catalogMode === 'dual'
+                ? 'bg-white dark:bg-[#172033] text-slate-900 dark:text-[#00D9FF]'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Dual-Mode Lab ({EXPERIMENT_GROUPS.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCatalogMode('classic');
+              syncNotebookDraft(classicExp.id);
+            }}
+            className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+              catalogMode === 'classic'
+                ? 'bg-white dark:bg-[#172033] text-slate-900 dark:text-[#00D9FF]'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Classic Lab Guides ({UNIVERSITY_EXPERIMENTS.length})
+          </button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-4 space-y-2">
-          {UNIVERSITY_EXPERIMENTS.map((item) => {
-            const done = notebook[item.id]?.completed;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectExp(item.id)}
-                className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
-                  exp.id === item.id
-                    ? 'border-cyan-500 bg-cyan-500/10'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]'
-                }`}
-              >
-                <div className="flex items-center justify-between text-xs font-mono">
-                  <span className="text-cyan-600 dark:text-[#00D9FF] font-semibold">
-                    {item.code}
-                  </span>
-                  {done && (
-                    <span className="text-emerald-500 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Completed
-                    </span>
+      {catalogMode === 'dual' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 space-y-3">
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] space-y-2">
+              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0D1220]">
+                {(['ALL', 'combinational', 'sequential'] as const).map((dom) => (
+                  <button
+                    key={dom}
+                    type="button"
+                    onClick={() => setDomainFilter(dom)}
+                    className={`py-1 rounded text-[11px] font-mono cursor-pointer ${
+                      domainFilter === dom
+                        ? 'bg-white dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF] font-bold'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {dom === 'ALL' ? 'All' : dom === 'combinational' ? 'Comb' : 'Seq'}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {(['ALL', 'Beginner', 'Intermediate', 'Advanced'] as const).map((tier) => (
+                  <button
+                    key={tier}
+                    type="button"
+                    onClick={() => setTierFilter(tier)}
+                    className={`py-1 rounded text-[10px] font-mono border cursor-pointer ${
+                      tierFilter === tier
+                        ? 'border-cyan-500 bg-cyan-500/15 text-cyan-700 dark:text-[#00D9FF] font-bold'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    {tier === 'ALL' ? 'All' : tier.slice(0, 3)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-[720px] overflow-y-auto pr-1">
+              {filteredGroups.map((g) => {
+                const defaultVariant = g.variants.gates ?? g.variants.ic!;
+                const isSelected = activeDualGroup.groupId === g.groupId;
+                const doneA = g.variants.gates && notebook[g.variants.gates.id]?.completed;
+                const doneB = g.variants.ic && notebook[g.variants.ic.id]?.completed;
+                return (
+                  <button
+                    key={g.groupId}
+                    type="button"
+                    onClick={() => handleSelectDual(defaultVariant.id)}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-cyan-500 bg-cyan-500/10'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <span className="text-cyan-600 dark:text-[#00D9FF] font-semibold">
+                        {g.domain.toUpperCase()} · {g.tier}
+                      </span>
+                      {(doneA || doneB) && (
+                        <span className="text-emerald-500 flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Verified
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white mt-1">
+                      {g.title}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 mt-1">
+                      {g.variants.gates ? 'A: Basic Gates' : ''}
+                      {g.variants.gates && g.variants.ic ? '  |  ' : ''}
+                      {g.variants.ic ? 'B: Dedicated IC' : ''}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-6 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+              <div>
+                <div className="text-xs font-mono text-cyan-600 dark:text-[#00D9FF]">
+                  {activeDualExp.variantLabel} · {activeDualExp.tier} · Required ICs:{' '}
+                  {activeDualExp.requiredICs.length > 0
+                    ? activeDualExp.requiredICs.join(', ')
+                    : 'Not buildable with current IC catalog'}
+                </div>
+                <h2 className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+                  {activeDualExp.groupTitle}
+                </h2>
+              </div>
+              {onOpenExperimentInBreadboard && (
+                <button
+                  type="button"
+                  data-testid="practical-open-bb-btn"
+                  onClick={() => onOpenExperimentInBreadboard(activeDualExp.id)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 text-white dark:bg-[#00D9FF] dark:text-[#080B12] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Open in Breadboard Lab
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Mode A / Mode B Switcher */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
+              {activeDualGroup.variants.gates ? (
+                <button
+                  type="button"
+                  onClick={() => handleSelectDual(activeDualGroup.variants.gates!.id)}
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                    activeDualExp.variant === 'gates'
+                      ? 'bg-white dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF] shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  A: Basic Gates
+                  {!activeDualGroup.variants.gates.buildable && ' (Reference)'}
+                </button>
+              ) : (
+                <div className="py-2 px-3 text-xs text-slate-400 text-center">
+                  No Mode A Variant
+                </div>
+              )}
+              {activeDualGroup.variants.ic ? (
+                <button
+                  type="button"
+                  onClick={() => handleSelectDual(activeDualGroup.variants.ic!.id)}
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                    activeDualExp.variant === 'ic'
+                      ? 'bg-white dark:bg-[#172033] text-emerald-700 dark:text-[#00E5A0] shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  B: Dedicated IC
+                  {!activeDualGroup.variants.ic.buildable && ' (Unbuildable)'}
+                </button>
+              ) : (
+                <div className="py-2 px-3 text-xs text-slate-400 text-center">
+                  No Mode B Variant
+                </div>
+              )}
+            </div>
+
+            {!activeDualExp.buildable && (
+              <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">Breadboard Hardware Limit (Cannot Auto-Check)</div>
+                  <p className="mt-1 opacity-90">{activeDualExp.unbuildableReason}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-4 text-sm">
+              <div>
+                <h3 className="font-semibold text-slate-900 dark:text-white">Objective</h3>
+                <p className="text-slate-600 dark:text-slate-300 mt-1">{activeDualExp.objective}</p>
+              </div>
+
+              {activeDualExp.equations.length > 0 && (
+                <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="text-xs font-semibold text-slate-500">Boolean Equations</div>
+                  {activeDualExp.equations.map((eq) => (
+                    <div key={eq} className="text-xs font-mono text-cyan-600 dark:text-[#00D9FF]">
+                      {eq}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs font-semibold text-slate-500 mb-2">
+                    Trainer Switch &amp; LED Port Mapping
+                  </div>
+                  <div className="space-y-1 text-xs font-mono">
+                    {activeDualExp.inputs.map((inp) => (
+                      <div key={inp.symbol} className="text-cyan-600 dark:text-[#00D9FF]">
+                        {inp.symbol} ← {inp.terminalId.replace('P:SW_', 'S')} ({inp.description})
+                      </div>
+                    ))}
+                    {activeDualExp.clockTerminal && (
+                      <div className="text-amber-500">
+                        CLK ← CLK OUT ({activeDualExp.clockTerminal})
+                      </div>
+                    )}
+                    {activeDualExp.outputs.map((out) => (
+                      <div key={out.symbol} className="text-emerald-600 dark:text-[#00E5A0]">
+                        {out.symbol} → {out.terminalId.replace('P:LED_', 'L')} ({out.description})
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs font-semibold text-slate-500 mb-1.5">
+                    Required Ties &amp; Pin Notes
+                  </div>
+                  {activeDualExp.constantTies && activeDualExp.constantTies.length > 0 ? (
+                    <ul className="text-xs font-mono text-slate-700 dark:text-slate-300 list-disc list-inside space-y-1 leading-relaxed">
+                      {activeDualExp.constantTies.map((tie) => (
+                        <li key={tie}>{tie}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs font-mono text-slate-700 dark:text-slate-300 leading-relaxed">
+                      Standard +5V VCC &amp; GND IC power pins apply. {activeDualExp.gateDiagram.caption}
+                    </p>
                   )}
                 </div>
-                <div className="text-sm font-semibold text-slate-900 dark:text-white mt-1">
-                  {item.title}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-6 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-            <div>
-              <div className="text-xs font-mono text-cyan-600 dark:text-[#00D9FF]">
-                {exp.code} · Required ICs: {exp.requiredICs.join(', ')}
               </div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white mt-1">
-                {exp.title}
-              </h2>
-            </div>
-            {exp.presetId && (
-              <button
-                type="button"
-                onClick={() => {
-                  const p = BREADBOARD_PRESETS.find((x) => x.id === exp.presetId);
-                  if (p) onLoadPreset(p);
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 text-white dark:bg-[#00D9FF] dark:text-[#080B12] cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Open in Breadboard
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
 
-          <div className="space-y-4 text-sm">
-            <div>
-              <h3 className="font-semibold text-slate-900 dark:text-white">Objective</h3>
-              <p className="text-slate-600 dark:text-slate-300 mt-1">{exp.objective}</p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
-                <div className="text-xs font-semibold text-slate-500 mb-1.5">
-                  Pin Configuration Notes
-                </div>
-                <p className="text-xs font-mono text-slate-700 dark:text-slate-300 leading-relaxed">
-                  {exp.pinConfiguration}
-                </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {activeDualExp.gateDiagram && (
+                  <GateDiagramCard diagram={activeDualExp.gateDiagram} />
+                )}
+                {activeDualExp.stateDiagram && (
+                  <StateDiagramCard diagram={activeDualExp.stateDiagram} />
+                )}
               </div>
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
-                <div className="text-xs font-semibold text-slate-500 mb-1.5">
-                  Required Apparatus
-                </div>
-                <ul className="text-xs text-slate-700 dark:text-slate-300 list-disc list-inside space-y-0.5">
-                  {exp.requiredComponents.map((c) => (
-                    <li key={c}>{c}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
 
-            <div>
-              <h3 className="font-semibold text-slate-900 dark:text-white mb-1.5">
-                Breadboard Connection Guide &amp; Procedure
-              </h3>
-              <ol className="space-y-1 text-xs text-slate-600 dark:text-slate-300 list-decimal list-inside">
-                {[...exp.breadboardGuide, ...exp.procedure].map((step, idx) => (
-                  <li key={idx} className="leading-relaxed">
-                    {step}
-                  </li>
-                ))}
-              </ol>
-            </div>
-
-            <div>
-              <h3 className="font-semibold text-slate-900 dark:text-white mb-2">
-                Expected Truth Table Reference
-              </h3>
-              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                <table className="w-full text-xs font-mono tabular-nums text-left">
-                  <thead className="bg-slate-100 dark:bg-[#0D1220] text-slate-500">
-                    <tr>
-                      {exp.truthTable.headers.map((h) => (
-                        <th key={h} className="px-3 py-2">
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {exp.truthTable.rows.map((r, i) => (
-                      <tr key={i}>
-                        {r.map((cell, ci) => (
-                          <td key={ci} className="px-3 py-1.5">
-                            {cell}
-                          </td>
+              <div>
+                <h3 className="font-semibold text-slate-900 dark:text-white mb-2">
+                  Expected Truth Table / Function Table
+                </h3>
+                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-xs font-mono tabular-nums text-left">
+                    <thead className="bg-slate-100 dark:bg-[#0D1220] text-slate-500">
+                      <tr>
+                        {activeDualExp.truthTable.headers.map((h) => (
+                          <th key={h} className="px-3 py-2">
+                            {h}
+                          </th>
                         ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {activeDualExp.truthTable.rows.map((r, i) => (
+                        <tr key={i}>
+                          {r.map((cell, ci) => (
+                            <td key={ci} className="px-3 py-1.5">
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
 
-            {/* Lab Notebook Entry */}
-            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-              <h3 className="font-semibold text-slate-900 dark:text-white">
-                Virtual Lab Notebook
-              </h3>
-              <textarea
-                rows={3}
-                value={observations}
-                onChange={(e) => setObservations(e.target.value)}
-                placeholder="Record actual simulation results, pin readings, and experimental observations..."
-                className="w-full px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#080B12] border border-slate-300 dark:border-slate-700"
-              />
-              <textarea
-                rows={2}
-                value={conclusion}
-                onChange={(e) => setConclusion(e.target.value)}
-                placeholder="Write your conclusion..."
-                className="w-full px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#080B12] border border-slate-300 dark:border-slate-700"
-              />
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleSave()}
-                  className="px-4 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 cursor-pointer"
-                >
-                  {savedFlag ? 'Saved to Notebook' : 'Save Draft'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSave(true)}
-                  className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white dark:bg-[#00E5A0] dark:text-[#080B12] cursor-pointer"
-                >
-                  {completed ? 'Completed ✓' : 'Mark Experiment Completed'}
-                </button>
+              {/* Saved Last Check Result & Waveform Snapshot */}
+              {(existing.lastCheckResult || existing.waveformSnapshot) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {existing.lastCheckResult && (
+                    <div
+                      className={`p-3.5 rounded-lg border text-xs space-y-1 ${
+                        existing.lastCheckResult.passed
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-[#00E5A0]'
+                          : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-[#FF5277]'
+                      }`}
+                    >
+                      <div className="font-bold">
+                        Last CHECK: {existing.lastCheckResult.passed ? 'PASS' : 'FAIL'} (
+                        {existing.lastCheckResult.passedCases}/
+                        {existing.lastCheckResult.totalCases})
+                      </div>
+                      <div className="opacity-90">{existing.lastCheckResult.summary}</div>
+                      <div className="text-[10px] font-mono opacity-75">
+                        {new Date(existing.lastCheckResult.checkedAt).toLocaleString()}
+                      </div>
+                    </div>
+                  )}
+
+                  {existing.waveformSnapshot && (
+                    <div className="p-3.5 rounded-lg border border-cyan-500/30 bg-cyan-500/5 text-xs space-y-1.5">
+                      <div className="font-bold text-cyan-700 dark:text-[#00D9FF] flex items-center gap-1.5">
+                        <Activity className="w-3.5 h-3.5" />
+                        Saved Waveform Snapshot ({existing.waveformSnapshot.channelLabels.length} ch,{' '}
+                        {existing.waveformSnapshot.sampleCount} samples)
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                        Channels: {existing.waveformSnapshot.channelLabels.join(', ')}
+                      </div>
+                      {existing.waveformSnapshot.previewLines.length > 0 && (
+                        <div className="space-y-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          {existing.waveformSnapshot.previewLines.slice(0, 4).map((line) => (
+                            <div key={line.label} className="truncate">
+                              {line.label}: {line.states.join('')}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="text-[10px] font-mono text-slate-400">
+                        Captured {new Date(existing.waveformSnapshot.capturedAt).toLocaleString()}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Virtual Lab Notebook */}
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <h3 className="font-semibold text-slate-900 dark:text-white">
+                  Virtual Lab Notebook
+                </h3>
+                <textarea
+                  rows={3}
+                  value={observations}
+                  onChange={(e) => setObservations(e.target.value)}
+                  placeholder="Record actual simulation results, switch combinations, LED readings, and waveform timings..."
+                  className="w-full px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#080B12] border border-slate-300 dark:border-slate-700"
+                />
+                <textarea
+                  rows={2}
+                  value={conclusion}
+                  onChange={(e) => setConclusion(e.target.value)}
+                  placeholder="Write your experimental conclusion..."
+                  className="w-full px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#080B12] border border-slate-300 dark:border-slate-700"
+                />
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleSave()}
+                    className="px-4 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 cursor-pointer"
+                  >
+                    {savedFlag ? 'Saved to Notebook' : 'Save Draft'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSave(true)}
+                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white dark:bg-[#00E5A0] dark:text-[#080B12] cursor-pointer"
+                  >
+                    {completed ? 'Completed ✓' : 'Mark Experiment Completed'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 space-y-2">
+            {UNIVERSITY_EXPERIMENTS.map((item) => {
+              const done = notebook[item.id]?.completed;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectClassic(item.id)}
+                  className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                    classicExp.id === item.id
+                      ? 'border-cyan-500 bg-cyan-500/10'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-cyan-600 dark:text-[#00D9FF] font-semibold">
+                      {item.code}
+                    </span>
+                    {done && (
+                      <span className="text-emerald-500 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Completed
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white mt-1">
+                    {item.title}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-6 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+              <div>
+                <div className="text-xs font-mono text-cyan-600 dark:text-[#00D9FF]">
+                  {classicExp.code} · Required ICs: {classicExp.requiredICs.join(', ')}
+                </div>
+                <h2 className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+                  {classicExp.title}
+                </h2>
+              </div>
+              {classicExp.presetId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = BREADBOARD_PRESETS.find((x) => x.id === classicExp.presetId);
+                    if (p) onLoadPreset(p);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 text-white dark:bg-[#00D9FF] dark:text-[#080B12] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Open in Breadboard
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-4 text-sm">
+              <div>
+                <h3 className="font-semibold text-slate-900 dark:text-white">Objective</h3>
+                <p className="text-slate-600 dark:text-slate-300 mt-1">{classicExp.objective}</p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs font-semibold text-slate-500 mb-1.5">
+                    Pin Configuration Notes
+                  </div>
+                  <p className="text-xs font-mono text-slate-700 dark:text-slate-300 leading-relaxed">
+                    {classicExp.pinConfiguration}
+                  </p>
+                </div>
+                <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs font-semibold text-slate-500 mb-1.5">
+                    Required Apparatus
+                  </div>
+                  <ul className="text-xs text-slate-700 dark:text-slate-300 list-disc list-inside space-y-0.5">
+                    {classicExp.requiredComponents.map((c) => (
+                      <li key={c}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              <div>
+                <h3 className="font-semibold text-slate-900 dark:text-white mb-1.5">
+                  Breadboard Connection Guide &amp; Procedure
+                </h3>
+                <ol className="space-y-1 text-xs text-slate-600 dark:text-slate-300 list-decimal list-inside">
+                  {[...classicExp.breadboardGuide, ...classicExp.procedure].map((step, idx) => (
+                    <li key={idx} className="leading-relaxed">
+                      {step}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              <div>
+                <h3 className="font-semibold text-slate-900 dark:text-white mb-2">
+                  Expected Truth Table Reference
+                </h3>
+                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-xs font-mono tabular-nums text-left">
+                    <thead className="bg-slate-100 dark:bg-[#0D1220] text-slate-500">
+                      <tr>
+                        {classicExp.truthTable.headers.map((h) => (
+                          <th key={h} className="px-3 py-2">
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {classicExp.truthTable.rows.map((r, i) => (
+                        <tr key={i}>
+                          {r.map((cell, ci) => (
+                            <td key={ci} className="px-3 py-1.5">
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Lab Notebook Entry */}
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <h3 className="font-semibold text-slate-900 dark:text-white">
+                  Virtual Lab Notebook
+                </h3>
+                <textarea
+                  rows={3}
+                  value={observations}
+                  onChange={(e) => setObservations(e.target.value)}
+                  placeholder="Record actual simulation results, pin readings, and experimental observations..."
+                  className="w-full px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#080B12] border border-slate-300 dark:border-slate-700"
+                />
+                <textarea
+                  rows={2}
+                  value={conclusion}
+                  onChange={(e) => setConclusion(e.target.value)}
+                  placeholder="Write your conclusion..."
+                  className="w-full px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#080B12] border border-slate-300 dark:border-slate-700"
+                />
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleSave()}
+                    className="px-4 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 cursor-pointer"
+                  >
+                    {savedFlag ? 'Saved to Notebook' : 'Save Draft'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSave(true)}
+                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white dark:bg-[#00E5A0] dark:text-[#080B12] cursor-pointer"
+                  >
+                    {completed ? 'Completed ✓' : 'Mark Experiment Completed'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

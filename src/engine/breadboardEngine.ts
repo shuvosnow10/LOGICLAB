@@ -42,6 +42,7 @@ export function createDefaultTrainerState(): TrainerPanelState {
   return {
     switches: Array.from({ length: 16 }, () => '0' as const),
     clockState: '0',
+    clockMode: 'RUN',
     clockHz: 1,
     clockRunning: false,
     pulseA: '0',
@@ -1343,7 +1344,15 @@ export function simulateBreadboard(
       addPanelDriver('P:GND_POST', 'GND Binding Post', '0');
       addPanelDriver('P:LOW_SOCK', 'LOW (GND) Socket', '0');
 
-      addPanelDriver('P:CLK_OUT', 'Clock Output', trainerState.clockState === '1' ? '1' : '0');
+      const effectiveClockState: LogicState =
+        trainerState.clockMode === 'HIGH'
+          ? '1'
+          : trainerState.clockMode === 'LOW'
+            ? '0'
+            : trainerState.clockState === '1'
+              ? '1'
+              : '0';
+      addPanelDriver('P:CLK_OUT', 'Clock Output', effectiveClockState);
       addPanelDriver('P:PULSE_A_Q', 'Pulse A Q', trainerState.pulseA === '1' ? '1' : '0');
       addPanelDriver('P:PULSE_A_QB', "Pulse A Q'", trainerState.pulseA === '1' ? '0' : '1');
       addPanelDriver('P:PULSE_B_Q', 'Pulse B Q', trainerState.pulseB === '1' ? '1' : '0');
@@ -2376,6 +2385,7 @@ export function migrateLegacyBreadboardCircuit(
   const trainerState: TrainerPanelState = baseTrainerState
     ? {
         ...baseTrainerState,
+        clockMode: baseTrainerState.clockMode ?? 'RUN',
         switches: [...baseTrainerState.switches].slice(0, 16),
       }
     : createDefaultTrainerState();

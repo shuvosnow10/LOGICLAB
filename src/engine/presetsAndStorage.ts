@@ -264,6 +264,52 @@ export function saveChallengeProgress(progress: ChallengeProgress) {
   }
 }
 
+const EXP_PROGRESS_KEY = 'logiclab_experiment_progress_v1';
+const CUSTOM_WIRE_COLORS_KEY = 'logiclab_custom_wire_colors_v1';
+
+export function loadExperimentProgress(): Record<string, import('../types/electronics').ExperimentAttemptStats> {
+  try {
+    const raw = localStorage.getItem(EXP_PROGRESS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export function saveExperimentProgress(
+  progress: Record<string, import('../types/electronics').ExperimentAttemptStats>
+) {
+  try {
+    localStorage.setItem(EXP_PROGRESS_KEY, JSON.stringify(progress));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCustomWireColors(): string[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_WIRE_COLORS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((x): x is string => typeof x === 'string').slice(0, 5);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function saveCustomWireColors(colors: string[]) {
+  try {
+    localStorage.setItem(CUSTOM_WIRE_COLORS_KEY, JSON.stringify(colors.slice(0, 5)));
+  } catch {
+    // ignore
+  }
+}
+
 export interface LabSettings {
   theme: 'dark' | 'light';
   strictPowerValidation: boolean;

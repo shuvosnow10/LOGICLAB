@@ -119,6 +119,9 @@ export default function App() {
   const [bbTrainerState, setBbTrainerState] = useState<TrainerPanelState>(
     BREADBOARD_PRESETS[0].trainerState ?? createDefaultTrainerState()
   );
+  const [activeBBExperimentId, setActiveBBExperimentId] = useState<
+    string | undefined
+  >(undefined);
 
   const [activeSchProjectId, setActiveSchProjectId] = useState<string>(
     'proj-default-2'
@@ -155,6 +158,7 @@ export default function App() {
       setBbWires(proj.wires);
       setBbPowerOn(proj.powerOn ?? true);
       setBbTrainerState(proj.trainerState ?? createDefaultTrainerState());
+      setActiveBBExperimentId(undefined);
       navigate('breadboard');
     } else {
       setActiveSchProjectId(proj.id);
@@ -253,6 +257,19 @@ export default function App() {
     setBbWires(preset.wires);
     setBbPowerOn(true);
     setBbTrainerState(preset.trainerState ?? createDefaultTrainerState());
+    setActiveBBExperimentId(undefined);
+    navigate('breadboard');
+  };
+
+  const handleOpenExperimentInBreadboard = (experimentId: string) => {
+    const id = `proj-exp-${Date.now().toString(36)}`;
+    setActiveBBProjectId(id);
+    setBbProjectName(`Lab: ${experimentId}`);
+    setBbComponents([]);
+    setBbWires([]);
+    setBbPowerOn(true);
+    setBbTrainerState(createDefaultTrainerState());
+    setActiveBBExperimentId(experimentId);
     navigate('breadboard');
   };
 
@@ -266,6 +283,7 @@ export default function App() {
     setBbWires([]);
     setBbPowerOn(true);
     setBbTrainerState(createDefaultTrainerState());
+    setActiveBBExperimentId(undefined);
     navigate('breadboard');
   };
 
@@ -454,6 +472,15 @@ export default function App() {
               initialWires={bbWires}
               initialPower={bbPowerOn}
               initialTrainerState={bbTrainerState}
+              initialExperimentId={activeBBExperimentId}
+              notebook={notebook}
+              onSaveNotebookEntry={(entry) => {
+                setNotebook((prev) => {
+                  const next = { ...prev, [entry.experimentId]: entry };
+                  saveNotebook(next);
+                  return next;
+                });
+              }}
               projectName={bbProjectName}
               onSaveProject={handleSaveBreadboard}
             />
@@ -477,11 +504,14 @@ export default function App() {
             <PracticalLabView
               notebook={notebook}
               onSaveNotebookEntry={(entry) => {
-                const next = { ...notebook, [entry.experimentId]: entry };
-                setNotebook(next);
-                saveNotebook(next);
+                setNotebook((prev) => {
+                  const next = { ...prev, [entry.experimentId]: entry };
+                  saveNotebook(next);
+                  return next;
+                });
               }}
               onLoadPreset={handleLoadPresetInBreadboard}
+              onOpenExperimentInBreadboard={handleOpenExperimentInBreadboard}
             />
           )}
           {section === 'challenges' && (
@@ -550,6 +580,7 @@ export default function App() {
                   setBbComponents([]);
                   setBbWires([]);
                   setBbPowerOn(true);
+                  setActiveBBExperimentId(undefined);
                   navigate('breadboard');
                 } else {
                   setActiveSchProjectId(id);

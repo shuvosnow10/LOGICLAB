@@ -91,9 +91,12 @@ export type HoleId =
   | `R:${RailId}:${number}` // e.g. R:TOP_POS:1..50
   | PanelTerminalId;
 
+export type ClockMode = 'RUN' | 'HIGH' | 'LOW';
+
 export interface TrainerPanelState {
   switches: ('0' | '1')[]; // 16 toggle switches S0..S15 ('1' = UP/+5V, '0' = DOWN/GND)
   clockState: '0' | '1';
+  clockMode?: ClockMode; // 'RUN' | 'HIGH' | 'LOW' (defaults to 'RUN' when omitted)
   clockHz: number; // 1..1000 Hz
   clockRunning: boolean;
   pulseA: '0' | '1';
@@ -143,14 +146,7 @@ export interface BreadboardComponent {
   internalState?: Record<string, number | string>;
 }
 
-export type WireColor =
-  | '#EF4444' // Red (+5V)
-  | '#334155' // Charcoal/Black (GND)
-  | '#00D9FF' // Cyan (Signal)
-  | '#00E5A0' // Green (Output)
-  | '#3B82F6' // Blue (Clock / Signal)
-  | '#7C5CFF' // Violet (Bus)
-  | '#F8FAFC'; // White (Aux)
+export type WireColor = string;
 
 export interface BreadboardWire {
   id: string;
@@ -315,6 +311,33 @@ export interface SchematicWire {
   toPort: string;
 }
 
+export type ExperimentTier = 'Beginner' | 'Intermediate' | 'Advanced';
+
+export interface ExperimentCheckResultSummary {
+  passed: boolean;
+  passedCases: number;
+  totalCases: number;
+  checkedAt: string;
+  diagnostics: string[];
+  summary: string;
+}
+
+export interface WaveformSnapshotSummary {
+  capturedAt: string;
+  channelLabels: string[];
+  sampleCount: number;
+  previewLines: { label: string; states: LogicState[] }[];
+}
+
+export interface ExperimentAttemptStats {
+  experimentId: string;
+  attempts: number;
+  hintsUsed: number;
+  completed: boolean;
+  score: number;
+  lastCheckResult?: ExperimentCheckResultSummary;
+}
+
 export interface LabNotebookEntry {
   experimentId: string;
   completed: boolean;
@@ -322,6 +345,8 @@ export interface LabNotebookEntry {
   recordedTable: Record<string, string>;
   conclusion: string;
   updatedAt: string;
+  lastCheckResult?: ExperimentCheckResultSummary;
+  waveformSnapshot?: WaveformSnapshotSummary;
 }
 
 export interface ChallengeProgress {

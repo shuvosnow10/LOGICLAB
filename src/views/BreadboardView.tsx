@@ -60,30 +60,59 @@ import {
   zoomAtPoint,
 } from '../engine/breadboardViewport';
 import { IC_LIBRARY, UNVERIFIED_ICS, getICById } from '../engine/icLibraryData';
-import { BREADBOARD_PRESETS } from '../engine/presetsAndStorage';
+import {
+  BREADBOARD_PRESETS,
+  loadCustomWireColors,
+  loadExperimentProgress,
+  saveCustomWireColors,
+  saveExperimentProgress,
+} from '../engine/presetsAndStorage';
+import {
+  WIRE_COLOR_PALETTE,
+  pushRecentCustomWireColor,
+} from '../engine/wireColors';
+import {
+  EXPERIMENT_GROUPS,
+  evaluateExperimentChecklist,
+  getExperimentById,
+  placeExperimentRequiredICs,
+  runExperimentCheck,
+} from '../engine/experimentChecker';
+import { ExperimentCheckResult, ExperimentDomain } from '../engine/experimentTypes';
 import {
   BreadboardComponent,
   BreadboardRow,
   BreadboardSimMemory,
   BreadboardWire,
+  ClockMode,
+  ExperimentAttemptStats,
+  ExperimentTier,
   HoleId,
   ICDefinition,
+  LabNotebookEntry,
   LogicState,
   PanelTerminalId,
   RailId,
   TrainerPanelState,
   WaveformChannel,
   WaveformSample,
+  WaveformSnapshotSummary,
   WireColor,
 } from '../types/electronics';
 import { LogicStateBadge } from '../components/LogicSymbols';
 import { WaveformDrawer } from '../components/WaveformDrawer';
+import { ClockModeSelector, WireCableGraphic } from '../components/TrainerSvgOverlays';
+import { WireColorPopover } from '../components/ExperimentVisuals';
+import { ExperimentLabPanel } from '../components/ExperimentLabPanel';
 
 interface BreadboardViewProps {
   initialComponents?: BreadboardComponent[];
   initialWires?: BreadboardWire[];
   initialPower?: boolean;
   initialTrainerState?: TrainerPanelState;
+  initialExperimentId?: string | null;
+  notebook?: Record<string, LabNotebookEntry>;
+  onSaveNotebookEntry?: (entry: LabNotebookEntry) => void;
   projectName: string;
   onSaveProject: (
     name: string,
@@ -544,6 +573,9 @@ export function BreadboardView({
   initialWires,
   initialPower = true,
   initialTrainerState,
+  initialExperimentId,
+  notebook = {},
+  onSaveNotebookEntry,
   projectName,
   onSaveProject,
 }: BreadboardViewProps) {
@@ -582,11 +614,41 @@ export function BreadboardView({
 
   // Collapsible sidebars (start collapsed under 1400px wide) & fullscreen
   const [leftOpen, setLeftOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1400 : false
+    Boolean(initialExperimentId) || (typeof window !== 'undefined' ? window.innerWidth >= 1400 : false)
   );
   const [rightOpen, setRightOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1400 : false
+    Boolean(initialExperimentId) || (typeof window !== 'undefined' ? window.innerWidth >= 1400 : false)
   );
+  const [leftTab, setLeftTab] = useState<'ics' | 'experiments'>(
+    initialExperimentId ? 'experiments' : 'ics'
+  );
+  const [rightTab, setRightTab] = useState<'inspector' | 'experiment'>(
+    initialExperimentId ? 'experiment' : 'inspector'
+  );
+  const [expDomainFilter, setExpDomainFilter] = useState<'ALL' | ExperimentDomain>('ALL');
+  const [expTierFilter, setExpTierFilter] = useState<'ALL' | ExperimentTier>('ALL');
+  const [activeExpId, setActiveExpId] = useState<string>(
+    () =>
+      (initialExperimentId && getExperimentById(initialExperimentId)?.id) ||
+      EXPERIMENT_GROUPS[0].variants.gates?.id ||
+      EXPERIMENT_GROUPS[0].variants.ic!.id
+  );
+  const [expCheckResult, setExpCheckResult] = useState<ExperimentCheckResult | null>(null);
+  const [expProgress, setExpProgress] = useState<Record<string, ExperimentAttemptStats>>(() =>
+    loadExperimentProgress()
+  );
+
+  useEffect(() => {
+    if (initialExperimentId && getExperimentById(initialExperimentId)) {
+      setActiveExpId(initialExperimentId);
+      setLeftTab('experiments');
+      setRightTab('experiment');
+      setLeftOpen(true);
+      setRightOpen(true);
+      setExpCheckResult(null);
+    }
+  }, [initialExperimentId]);
+
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showGuide, setShowGuide] = useState(() => {
     try {
@@ -650,6 +712,9 @@ export function BreadboardView({
   // Tool, Wire, Placement & Pan/Zoom state
   const [tool, setTool] = useState<'select' | 'wire' | 'move' | 'hand'>('wire');
   const [wireColor, setWireColor] = useState<WireColor>('#00D9FF');
+  const [recentCustomColors, setRecentCustomColors] = useState<WireColor[]>(() =>
+    loadCustomWireColors()
+  );
   const [wireStartHole, setWireStartHole] = useState<HoleId | null>(null);
   const [wireNotice, setWireNotice] = useState<string | null>(null);
   const wireNoticeTimerRef = useRef<number | null>(null);
@@ -822,9 +887,12 @@ export function BreadboardView({
     [simResult.holeNets, components, flashWireNotice]
   );
 
-  // Trainer Clock auto-oscillation (1 Hz to 1 kHz; visual toggle capped smoothly at <= 25fps while advancing engine clock edges)
+  // Trainer Clock auto-oscillation (1 Hz to 1 kHz; active strictly when clockMode === 'RUN')
+  const clockMode: ClockMode = trainerState.clockMode ?? 'RUN';
+  const isClockRunMode = clockMode === 'RUN';
+
   useEffect(() => {
-    if (!powerOn || !trainerState.clockRunning) return;
+    if (!powerOn || clockMode !== 'RUN' || !trainerState.clockRunning) return;
     const halfPeriodMs = Math.max(40, Math.round(500 / Math.max(1, trainerState.clockHz)));
     const timer = window.setInterval(() => {
       setTrainerState((prev) => ({
@@ -833,7 +901,186 @@ export function BreadboardView({
       }));
     }, halfPeriodMs);
     return () => window.clearInterval(timer);
-  }, [powerOn, trainerState.clockRunning, trainerState.clockHz]);
+  }, [powerOn, clockMode, trainerState.clockRunning, trainerState.clockHz]);
+
+  const selectWirePaletteColor = useCallback(
+    (color: WireColor) => {
+      setWireColor(color);
+      if (selectedWireId) {
+        commitState(
+          components,
+          wires.map((w) => (w.id === selectedWireId ? { ...w, color } : w))
+        );
+      }
+    },
+    [selectedWireId, components, wires, commitState]
+  );
+
+  const handleApplyCustomWireHex = useCallback(
+    (hexInput: string) => {
+      const res = pushRecentCustomWireColor(recentCustomColors, hexInput);
+      if (!res.color) {
+        return { valid: false, error: res.error };
+      }
+      setRecentCustomColors(res.list);
+      saveCustomWireColors(res.list);
+      selectWirePaletteColor(res.color);
+      return { valid: true };
+    },
+    [recentCustomColors, selectWirePaletteColor]
+  );
+
+  const activeExperiment = useMemo(
+    () =>
+      getExperimentById(activeExpId) ??
+      EXPERIMENT_GROUPS[0].variants.gates ??
+      EXPERIMENT_GROUPS[0].variants.ic!,
+    [activeExpId]
+  );
+
+  const activeExperimentGroup = useMemo(
+    () =>
+      EXPERIMENT_GROUPS.find((g) => g.groupId === activeExperiment.groupId) ??
+      EXPERIMENT_GROUPS[0],
+    [activeExperiment]
+  );
+
+  const experimentChecklist = useMemo(
+    () =>
+      evaluateExperimentChecklist(
+        activeExperiment,
+        components,
+        wires,
+        simResult,
+        powerOn
+      ),
+    [activeExperiment, components, wires, simResult, powerOn]
+  );
+
+  const handlePlaceExperimentICs = useCallback(() => {
+    const { nextComponents, addedCount } = placeExperimentRequiredICs(
+      activeExperiment,
+      components
+    );
+    if (addedCount === 0) {
+      flashWireNotice('All required ICs for this experiment are already placed');
+      return;
+    }
+    commitState(nextComponents, wires);
+    setSelectedCompId(nextComponents[nextComponents.length - 1]?.id ?? null);
+    flashWireNotice(`Placed ${addedCount} required IC(s) — wire power & signals manually`);
+  }, [activeExperiment, components, wires, commitState, flashWireNotice]);
+
+  const handleCaptureWaveformSnapshot = useCallback((): WaveformSnapshotSummary | null => {
+    const channelLabels = waveformChannels.map((c) => c.label);
+    const tailSamples = waveformSamples.slice(-16);
+    const previewLines = waveformChannels.map((ch) => ({
+      label: ch.label,
+      states: tailSamples.map((s) => s.holeStates[ch.holeId] ?? s.netStates[ch.netName] ?? 'Z'),
+    }));
+    const snapshot: WaveformSnapshotSummary = {
+      capturedAt: new Date().toISOString(),
+      channelLabels,
+      sampleCount: waveformSamples.length,
+      previewLines,
+    };
+    const prev = notebook[activeExperiment.id];
+    onSaveNotebookEntry?.({
+      experimentId: activeExperiment.id,
+      completed: prev?.completed ?? false,
+      observations: prev?.observations ?? '',
+      recordedTable: prev?.recordedTable ?? {},
+      conclusion: prev?.conclusion ?? '',
+      updatedAt: new Date().toISOString(),
+      lastCheckResult: prev?.lastCheckResult,
+      waveformSnapshot: snapshot,
+    });
+    return snapshot;
+  }, [waveformChannels, waveformSamples, notebook, activeExperiment.id, onSaveNotebookEntry]);
+
+  const handleRunExperimentCheck = useCallback(() => {
+    const res = runExperimentCheck(
+      activeExperiment,
+      components,
+      wires,
+      powerOn,
+      railPowerEnabled,
+      trainerState
+    );
+    setExpCheckResult(res);
+
+    const checkSummary = {
+      passed: res.passed,
+      passedCases: res.passedCases,
+      totalCases: res.totalCases,
+      checkedAt: new Date().toISOString(),
+      diagnostics: res.diagnostics,
+      summary: res.summary,
+    };
+
+    setExpProgress((prev) => {
+      const cur = prev[activeExperiment.id] ?? {
+        experimentId: activeExperiment.id,
+        attempts: 0,
+        hintsUsed: 0,
+        score: 0,
+        completed: false,
+      };
+      const nextEntry: ExperimentAttemptStats = {
+        ...cur,
+        attempts: cur.attempts + 1,
+        score: Math.max(cur.score, res.scoreEarned),
+        completed: cur.completed || res.passed,
+        lastCheckResult: checkSummary,
+      };
+      const updated = { ...prev, [activeExperiment.id]: nextEntry };
+      saveExperimentProgress(updated);
+      return updated;
+    });
+
+    const prevNb = notebook[activeExperiment.id];
+    onSaveNotebookEntry?.({
+      experimentId: activeExperiment.id,
+      completed: (prevNb?.completed ?? false) || res.passed,
+      observations: prevNb?.observations ?? '',
+      recordedTable: prevNb?.recordedTable ?? {},
+      conclusion: prevNb?.conclusion ?? '',
+      updatedAt: new Date().toISOString(),
+      lastCheckResult: checkSummary,
+      waveformSnapshot: prevNb?.waveformSnapshot,
+    });
+  }, [
+    activeExperiment,
+    components,
+    wires,
+    powerOn,
+    railPowerEnabled,
+    trainerState,
+    notebook,
+    onSaveNotebookEntry,
+  ]);
+
+  const handleTraceExperimentWaveform = useCallback(() => {
+    const seeds = activeExperiment.waveformSeedTerminals ?? [];
+    if (seeds.length === 0) return;
+    setWaveformChannels((prev) => {
+      const next = [...prev];
+      for (const s of seeds) {
+        if (next.length >= 8) break;
+        if (!next.some((c) => c.holeId === s.terminalId)) {
+          next.push({
+            id: s.terminalId,
+            label: s.label,
+            holeId: s.terminalId,
+            netName: simResult.holeNets[s.terminalId] ?? s.label,
+          });
+        }
+      }
+      return next;
+    });
+    setWaveformOpen(true);
+    flashWireNotice(`Waveform armed for ${activeExperiment.groupTitle}`);
+  }, [activeExperiment, simResult.holeNets, flashWireNotice]);
 
   const toggleTrainerSwitch = useCallback(
     (idx: number) => {
@@ -1767,21 +2014,32 @@ export function BreadboardView({
 
           <button
             type="button"
+            disabled={!isClockRunMode}
+            title={
+              isClockRunMode
+                ? 'Start or Stop the Clock Generator'
+                : `Clock Mode is ${clockMode} — switch to RUN on Trainer Panel to oscillate`
+            }
             onClick={() =>
+              isClockRunMode &&
               setTrainerState((prev) => ({ ...prev, clockRunning: !prev.clockRunning }))
             }
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap ${
-              trainerState.clockRunning
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+              isClockRunMode && trainerState.clockRunning
                 ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-600 dark:text-[#00D9FF]'
                 : 'border-slate-300 dark:border-slate-700 text-slate-500'
             }`}
           >
-            {trainerState.clockRunning ? (
+            {isClockRunMode && trainerState.clockRunning ? (
               <Square className="w-3 h-3" />
             ) : (
               <Play className="w-3 h-3" />
             )}
-            {trainerState.clockRunning ? 'Stop CLK' : 'Run CLK'}
+            {isClockRunMode
+              ? trainerState.clockRunning
+                ? 'Stop CLK'
+                : 'Run CLK'
+              : `CLK: ${clockMode}`}
           </button>
 
           <button
@@ -1937,9 +2195,118 @@ export function BreadboardView({
 
       {/* MAIN 3-PANE WORKSPACE */}
       <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden">
-        {/* LEFT SIDEBAR: IC-ONLY LIBRARY + WIRE TOOL */}
+        {/* LEFT SIDEBAR: IC LIBRARY & EXPERIMENTS */}
         {leftOpen && (
           <div className="w-64 shrink-0 h-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3 space-y-3 overflow-y-auto">
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                data-testid="left-tab-ics"
+                onClick={() => setLeftTab('ics')}
+                className={`py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  leftTab === 'ics'
+                    ? 'bg-white dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF] shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                ICs ({IC_LIBRARY.length})
+              </button>
+              <button
+                type="button"
+                data-testid="left-tab-experiments"
+                onClick={() => {
+                  setLeftTab('experiments');
+                  setRightTab('experiment');
+                  setRightOpen(true);
+                }}
+                className={`py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  leftTab === 'experiments'
+                    ? 'bg-white dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF] shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                Experiments ({EXPERIMENT_GROUPS.length})
+              </button>
+            </div>
+
+            {leftTab === 'experiments' ? (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0D1220] border border-slate-200 dark:border-slate-800">
+                  {(['ALL', 'combinational', 'sequential'] as const).map((dom) => (
+                    <button
+                      key={dom}
+                      type="button"
+                      onClick={() => setExpDomainFilter(dom)}
+                      className={`py-1 rounded text-[10px] font-mono cursor-pointer ${
+                        expDomainFilter === dom
+                          ? 'bg-white dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF] font-bold'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {dom === 'ALL' ? 'All' : dom === 'combinational' ? 'Comb' : 'Seq'}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(['ALL', 'Beginner', 'Intermediate', 'Advanced'] as const).map((tier) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => setExpTierFilter(tier)}
+                      className={`py-1 rounded text-[9px] font-mono border cursor-pointer ${
+                        expTierFilter === tier
+                          ? 'border-cyan-500 bg-cyan-500/15 text-cyan-700 dark:text-[#00D9FF] font-bold'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-500'
+                      }`}
+                    >
+                      {tier === 'ALL' ? 'All' : tier.slice(0, 3)}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-1.5">
+                  {EXPERIMENT_GROUPS.filter(
+                    (g) =>
+                      (expDomainFilter === 'ALL' || g.domain === expDomainFilter) &&
+                      (expTierFilter === 'ALL' || g.tier === expTierFilter)
+                  ).map((g) => {
+                    const defaultVariant = g.variants.gates ?? g.variants.ic!;
+                    const isSelected = activeExperimentGroup.groupId === g.groupId;
+                    const doneGates = g.variants.gates && expProgress[g.variants.gates.id]?.completed;
+                    const doneIC = g.variants.ic && expProgress[g.variants.ic.id]?.completed;
+                    const anyDone = Boolean(doneGates || doneIC);
+                    return (
+                      <button
+                        key={g.groupId}
+                        type="button"
+                        onClick={() => {
+                          setActiveExpId(defaultVariant.id);
+                          setExpCheckResult(null);
+                          setRightTab('experiment');
+                          setRightOpen(true);
+                        }}
+                        className={`w-full text-left p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'border-cyan-500 bg-cyan-500/12'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D1220] hover:border-cyan-500/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
+                          <span className="text-cyan-600 dark:text-[#00D9FF]">{g.tier}</span>
+                          <span className="text-slate-400">
+                            {anyDone ? '✓ Done' : `${g.variants.gates ? 'A' : ''}${g.variants.gates && g.variants.ic ? '/' : ''}${g.variants.ic ? 'B' : ''}`}
+                          </span>
+                        </div>
+                        <div className="font-semibold text-slate-900 dark:text-white mt-0.5 leading-snug">
+                          {g.title}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+            <>
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -2094,6 +2461,8 @@ export function BreadboardView({
                 ))}
               </div>
             </div>
+            </>
+            )}
           </div>
         )}
 
@@ -2144,34 +2513,31 @@ export function BreadboardView({
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
               <span className="text-xs text-slate-500 dark:text-slate-400 mr-0.5">
                 Wire:
               </span>
-              {WIRE_COLORS.map((wc) => (
+              {WIRE_COLOR_PALETTE.map((wc) => (
                 <button
                   key={wc.color}
                   type="button"
                   title={wc.name}
-                  onClick={() => {
-                    setWireColor(wc.color);
-                    if (selectedWireId) {
-                      commitState(
-                        components,
-                        wires.map((w) =>
-                          w.id === selectedWireId ? { ...w, color: wc.color } : w
-                        )
-                      );
-                    }
-                  }}
-                  className={`w-5 h-5 rounded-full border cursor-pointer transition-transform ${
-                    wireColor === wc.color
+                  onClick={() => selectWirePaletteColor(wc.color)}
+                  className={`w-4.5 h-4.5 rounded-full border cursor-pointer transition-transform ${
+                    wireColor.toUpperCase() === wc.color.toUpperCase()
                       ? 'ring-2 ring-cyan-400 scale-110'
                       : 'border-slate-500/60 hover:scale-105'
                   }`}
                   style={{ backgroundColor: wc.color }}
                 />
               ))}
+              <WireColorPopover
+                activeColor={wireColor}
+                recentCustomColors={recentCustomColors}
+                onSelectColor={selectWirePaletteColor}
+                onApplyCustomHex={handleApplyCustomWireHex}
+                alignRight
+              />
             </div>
           </div>
 
@@ -2917,17 +3283,31 @@ export function BreadboardView({
                     CLOCK GENERATOR (1Hz–1kHz) &amp; DEBOUNCED PULSERS
                   </text>
 
-                  {/* Rotary Frequency Knob (Click & Drag + Arrow Keys) */}
+                  <ClockModeSelector
+                    clockMode={clockMode}
+                    spacePressed={spacePressed}
+                    toolIsHand={tool === 'hand'}
+                    onSelectMode={(nextMode) =>
+                      commitState(components, wires, {
+                        ...trainerState,
+                        clockMode: nextMode,
+                      })
+                    }
+                  />
+
+                  {/* Rotary Frequency Knob (Click & Drag + Arrow Keys — RUN mode only) */}
                   <g
-                    tabIndex={0}
+                    tabIndex={isClockRunMode ? 0 : -1}
                     data-freq-knob="1"
                     role="slider"
+                    aria-disabled={!isClockRunMode}
                     aria-label="Clock Frequency Knob (1Hz to 1kHz)"
                     aria-valuemin={1}
                     aria-valuemax={1000}
                     aria-valuenow={trainerState.clockHz}
+                    opacity={isClockRunMode ? 1 : 0.35}
                     onPointerDown={(e) => {
-                      if (e.button !== 0 || spacePressed || tool === 'hand') return;
+                      if (!isClockRunMode || e.button !== 0 || spacePressed || tool === 'hand') return;
                       e.stopPropagation();
                       knobDragRef.current = {
                         startY: e.clientY,
@@ -2936,6 +3316,7 @@ export function BreadboardView({
                       };
                     }}
                     onKeyDown={(e) => {
+                      if (!isClockRunMode) return;
                       if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
                         e.preventDefault();
                         e.stopPropagation();
@@ -2952,7 +3333,11 @@ export function BreadboardView({
                         }));
                       }
                     }}
-                    className="cursor-ns-resize focus:outline-none"
+                    className={
+                      isClockRunMode
+                        ? 'cursor-ns-resize focus:outline-none'
+                        : 'cursor-not-allowed focus:outline-none'
+                    }
                   >
                     <circle cx="566" cy="112" r="36" fill="#0F172A" stroke="#3B82F6" strokeWidth="2" />
                     <circle cx="566" cy="112" r="27" fill="#1E293B" stroke="#64748B" strokeWidth="2" />
@@ -2990,17 +3375,18 @@ export function BreadboardView({
                     </text>
                   </g>
 
-                  {/* RUN / STOP Toggle */}
+                  {/* RUN / STOP Toggle (RUN mode only) */}
                   <g
+                    opacity={isClockRunMode ? 1 : 0.35}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (wasPanningRef.current || spacePressed || tool === 'hand') return;
+                      if (!isClockRunMode || wasPanningRef.current || spacePressed || tool === 'hand') return;
                       setTrainerState((prev) => ({
                         ...prev,
                         clockRunning: !prev.clockRunning,
                       }));
                     }}
-                    className="cursor-pointer"
+                    className={isClockRunMode ? 'cursor-pointer' : 'cursor-not-allowed'}
                   >
                     <rect
                       x="634"
@@ -3008,8 +3394,8 @@ export function BreadboardView({
                       width="102"
                       height="44"
                       rx="7"
-                      fill={trainerState.clockRunning ? '#065F46' : '#1E293B'}
-                      stroke={trainerState.clockRunning ? '#00E5A0' : '#475569'}
+                      fill={isClockRunMode && trainerState.clockRunning ? '#065F46' : '#1E293B'}
+                      stroke={isClockRunMode && trainerState.clockRunning ? '#00E5A0' : '#475569'}
                       strokeWidth="2"
                     />
                     <text
@@ -3025,10 +3411,11 @@ export function BreadboardView({
                     </text>
                   </g>
 
-                  {/* SINGLE-STEP Clock Button */}
+                  {/* SINGLE-STEP Clock Button (RUN mode only) */}
                   <g
+                    opacity={isClockRunMode ? 1 : 0.35}
                     onPointerDown={(e) => {
-                      if (e.button !== 0 || spacePressed || tool === 'hand') return;
+                      if (!isClockRunMode || e.button !== 0 || spacePressed || tool === 'hand') return;
                       e.stopPropagation();
                       setTrainerState((prev) => ({
                         ...prev,
@@ -3036,7 +3423,7 @@ export function BreadboardView({
                         clockState: prev.clockState === '1' ? '0' : '1',
                       }));
                     }}
-                    className="cursor-pointer"
+                    className={isClockRunMode ? 'cursor-pointer' : 'cursor-not-allowed'}
                   >
                     <rect
                       x="634"
@@ -3066,7 +3453,13 @@ export function BreadboardView({
                     cx="804"
                     cy="84"
                     r="8"
-                    fill={powerOn && trainerState.clockState === '1' ? '#00D9FF' : '#1E293B'}
+                    fill={
+                      powerOn &&
+                      (clockMode === 'HIGH' ||
+                        (clockMode === 'RUN' && trainerState.clockState === '1'))
+                        ? '#00D9FF'
+                        : '#1E293B'
+                    }
                     stroke="#64748B"
                     strokeWidth="1.5"
                   />
@@ -3863,75 +4256,29 @@ export function BreadboardView({
                     const plugRadius = Math.max(4.8, wireStrokeWidth * 1.15);
 
                     return (
-                      <g
+                      <WireCableGraphic
                         key={w.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
+                        wire={w}
+                        pathD={d}
+                        p1={p1}
+                        p2={p2}
+                        wireOutlineWidth={wireOutlineWidth}
+                        wireStrokeWidth={wireStrokeWidth}
+                        plugRadius={plugRadius}
+                        isSelected={isSelected}
+                        powerOn={powerOn}
+                        state={st}
+                        outlineColor={isSelected ? '#FFFFFF' : '#090D16'}
+                        onSelectWire={() => {
                           if (wasPanningRef.current || spacePressed || tool === 'hand') return;
                           setSelectedWireId(w.id);
                           setSelectedCompId(null);
                         }}
-                        className="cursor-pointer"
-                      >
-                        <path d={d} fill="none" stroke="transparent" strokeWidth={wireOutlineWidth + 10} />
-                        <path
-                          d={d}
-                          fill="none"
-                          stroke={isSelected ? '#FFFFFF' : '#090D16'}
-                          strokeWidth={isSelected ? wireOutlineWidth + 2 : wireOutlineWidth}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          opacity={isSelected ? 0.95 : 0.85}
-                        />
-                        <path
-                          d={d}
-                          fill="none"
-                          stroke={w.color}
-                          strokeWidth={wireStrokeWidth}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        {powerOn && st === '1' && (
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke="#FFFFFF"
-                            strokeWidth={Math.max(1, wireStrokeWidth * 0.28)}
-                            strokeDasharray="6 8"
-                            strokeOpacity="0.45"
-                            strokeLinecap="round"
-                          />
-                        )}
-                        <circle cx={p1.x} cy={p1.y} r={plugRadius + 1.2} fill="#1E293B" stroke="#94A3B8" strokeWidth="1.2" />
-                        <circle cx={p1.x} cy={p1.y} r={plugRadius * 0.68} fill="#E2E8F0" />
-                        <circle cx={p2.x} cy={p2.y} r={plugRadius + 1.2} fill="#1E293B" stroke="#94A3B8" strokeWidth="1.2" />
-                        <circle cx={p2.x} cy={p2.y} r={plugRadius * 0.68} fill="#E2E8F0" />
-
-                        {isSelected && (
-                          <>
-                            <g
-                              onPointerDown={(e) => {
-                                if (e.button !== 0 || spacePressed || tool === 'hand') return;
-                                e.stopPropagation();
-                                setDraggingWireEnd({ wireId: w.id, end: 'from' });
-                              }}
-                              className="cursor-grab"
-                            >
-                              <circle cx={p1.x} cy={p1.y} r={plugRadius + 6} fill="rgba(255,255,255,0.22)" stroke="#FFFFFF" strokeWidth="2.2" />
-                            </g>
-                            <g
-                              onPointerDown={(e) => {
-                                if (e.button !== 0 || spacePressed || tool === 'hand') return;
-                                e.stopPropagation();
-                                setDraggingWireEnd({ wireId: w.id, end: 'to' });
-                              }}
-                              className="cursor-grab"
-                            >
-                              <circle cx={p2.x} cy={p2.y} r={plugRadius + 6} fill="rgba(255,255,255,0.22)" stroke="#FFFFFF" strokeWidth="2.2" />
-                            </g>
-                          </>
-                        )}
-                      </g>
+                        onStartDragEnd={(end) => {
+                          if (spacePressed || tool === 'hand') return;
+                          setDraggingWireEnd({ wireId: w.id, end });
+                        }}
+                      />
                     );
                   })}
                 </g>
@@ -4150,7 +4497,10 @@ export function BreadboardView({
                 Waveform ({waveformChannels.length}/8)
               </button>
               <span>
-                Tool: {tool.toUpperCase()} · CLK: {formatFreqLabel(trainerState.clockHz)} ({trainerState.clockRunning ? 'RUN' : 'STOP'})
+                Tool: {tool.toUpperCase()} · CLK:{' '}
+                {isClockRunMode
+                  ? `${formatFreqLabel(trainerState.clockHz)} (${trainerState.clockRunning ? 'RUN' : 'STOP'})`
+                  : `CONST ${clockMode}`}
               </span>
             </div>
           </div>
@@ -4178,9 +4528,88 @@ export function BreadboardView({
           />
         </div>
 
-        {/* RIGHT SIDEBAR: INSPECTOR & TROUBLESHOOTING */}
+        {/* RIGHT SIDEBAR: INSPECTOR & EXPERIMENT LAB */}
         {rightOpen && (
           <div className="w-72 xl:w-80 shrink-0 h-full space-y-3 overflow-y-auto">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                data-testid="right-tab-inspector"
+                onClick={() => setRightTab('inspector')}
+                className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  rightTab === 'inspector'
+                    ? 'bg-slate-100 dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF]'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                Inspector
+              </button>
+              <button
+                type="button"
+                data-testid="right-tab-experiment"
+                onClick={() => setRightTab('experiment')}
+                className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  rightTab === 'experiment'
+                    ? 'bg-slate-100 dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF]'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                Experiment Lab
+              </button>
+            </div>
+
+            {rightTab === 'experiment' ? (
+              <ExperimentLabPanel
+                group={activeExperimentGroup}
+                activeExperiment={activeExperiment}
+                onSelectVariant={(id) => {
+                  setActiveExpId(id);
+                  setExpCheckResult(null);
+                }}
+                checklist={experimentChecklist}
+                checkResult={expCheckResult}
+                stats={expProgress[activeExperiment.id]}
+                notebookEntry={notebook[activeExperiment.id]}
+                onPlaceRequiredICs={handlePlaceExperimentICs}
+                onRunCheck={handleRunExperimentCheck}
+                onTraceWaveform={handleTraceExperimentWaveform}
+                onRevealHint={(lvl) => {
+                  setExpProgress((prev) => {
+                    const cur = prev[activeExperiment.id] ?? {
+                      experimentId: activeExperiment.id,
+                      attempts: 0,
+                      hintsUsed: 0,
+                      score: 0,
+                      completed: false,
+                    };
+                    const updated = {
+                      ...prev,
+                      [activeExperiment.id]: {
+                        ...cur,
+                        hintsUsed: Math.max(cur.hintsUsed, lvl),
+                      },
+                    };
+                    saveExperimentProgress(updated);
+                    return updated;
+                  });
+                }}
+                onSaveNotebook={(obs, conc, markComplete) => {
+                  const prevNb = notebook[activeExperiment.id];
+                  onSaveNotebookEntry?.({
+                    experimentId: activeExperiment.id,
+                    completed: markComplete ?? prevNb?.completed ?? false,
+                    observations: obs,
+                    recordedTable: prevNb?.recordedTable ?? {},
+                    conclusion: conc,
+                    updatedAt: new Date().toISOString(),
+                    lastCheckResult: prevNb?.lastCheckResult,
+                    waveformSnapshot: prevNb?.waveformSnapshot,
+                  });
+                }}
+                onCaptureWaveformSnapshot={handleCaptureWaveformSnapshot}
+              />
+            ) : (
+            <>
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -4239,11 +4668,27 @@ export function BreadboardView({
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Wire Color
+                    <div className="flex items-center justify-between">
+                      <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Wire Color
+                      </div>
+                      <WireColorPopover
+                        activeColor={selectedWire.color}
+                        recentCustomColors={recentCustomColors}
+                        onSelectColor={(c) =>
+                          commitState(
+                            components,
+                            wires.map((w) =>
+                              w.id === selectedWire.id ? { ...w, color: c } : w
+                            )
+                          )
+                        }
+                        onApplyCustomHex={handleApplyCustomWireHex}
+                        alignRight
+                      />
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {WIRE_COLORS.map((wc) => (
+                      {WIRE_COLOR_PALETTE.map((wc) => (
                         <button
                           key={wc.color}
                           type="button"
@@ -4257,7 +4702,7 @@ export function BreadboardView({
                             )
                           }
                           className={`w-6 h-6 rounded-full border cursor-pointer ${
-                            selectedWire.color === wc.color
+                            selectedWire.color.toUpperCase() === wc.color.toUpperCase()
                               ? 'ring-2 ring-white scale-110'
                               : 'border-slate-500/60'
                           }`}
@@ -4461,6 +4906,8 @@ export function BreadboardView({
                 </div>
               )}
             </div>
+            </>
+            )}
           </div>
         )}
       </div>
