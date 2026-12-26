@@ -26,6 +26,7 @@ import {
   BreadboardWire,
   ChallengeProgress,
   ICDefinition,
+  KitType,
   LabNotebookEntry,
   NavSection,
   SavedProject,
@@ -38,7 +39,9 @@ import {
   BREADBOARD_PRESETS,
   BreadboardPreset,
   LabSettings,
+  SAVE_FORMAT_VERSION,
   SCHEMATIC_PRESETS,
+  inferProjectKit,
   loadChallengeProgress,
   loadNotebook,
   loadProjects,
@@ -56,6 +59,8 @@ import { BreadboardView } from './views/BreadboardView';
 import { CircuitSimulatorView } from './views/CircuitSimulatorView';
 import { TrainerKitView } from './views/TrainerKitView';
 import { ICLibraryView } from './views/ICLibraryView';
+import { COMPUTER_ARCH_ONLY_ICS } from './engine/icLibraryData';
+import { ComputerArchLabView } from './views/ComputerArchView';
 import { LogicDesignView } from './views/LogicDesignView';
 import {
   CombinationalLabView,
@@ -82,6 +87,7 @@ const NAV_ITEMS: {
   { id: 'logic-design', label: 'Digital Logic Design', icon: BookOpen },
   { id: 'combinational', label: 'Combinational Circuits', icon: GitBranch },
   { id: 'sequential', label: 'Sequential Circuits', icon: Repeat },
+  { id: 'computer-arch', label: 'Computer Architecture Circuits', icon: Cpu },
   { id: 'practical-lab', label: 'Practical Laboratory', icon: FlaskConical },
   { id: 'challenges', label: 'Practice & Challenges', icon: Award },
   { id: 'truth-table', label: 'Truth Table Generator', icon: Table2 },
@@ -118,6 +124,9 @@ export default function App() {
   const [bbPowerOn, setBbPowerOn] = useState<boolean>(true);
   const [bbTrainerState, setBbTrainerState] = useState<TrainerPanelState>(
     BREADBOARD_PRESETS[0].trainerState ?? createDefaultTrainerState()
+  );
+  const [bbKit, setBbKit] = useState<KitType>(
+    BREADBOARD_PRESETS[0].kit ?? 'standard'
   );
   const [activeBBExperimentId, setActiveBBExperimentId] = useState<
     string | undefined
@@ -161,6 +170,7 @@ export default function App() {
       setBbWires(proj.wires);
       setBbPowerOn(proj.powerOn ?? true);
       setBbTrainerState(proj.trainerState ?? createDefaultTrainerState());
+      setBbKit(inferProjectKit(proj));
       setActiveBBExperimentId(undefined);
       navigate('breadboard');
     } else {
@@ -177,12 +187,14 @@ export default function App() {
     components: BreadboardComponent[],
     wires: BreadboardWire[],
     powerOn: boolean,
-    trainerState?: TrainerPanelState
+    trainerState?: TrainerPanelState,
+    kit: KitType = bbKit
   ) => {
     setBbProjectName(name);
     setBbComponents(components);
     setBbWires(wires);
     setBbPowerOn(powerOn);
+    setBbKit(kit);
     if (trainerState) setBbTrainerState(trainerState);
     const now = new Date().toISOString();
     setProjects((prev) => {
@@ -190,12 +202,24 @@ export default function App() {
       const next = exists
         ? prev.map((p) =>
             p.id === activeBBProjectId
-              ? { ...p, name, components, wires, powerOn, trainerState, updatedAt: now }
+              ? {
+                  ...p,
+                  version: SAVE_FORMAT_VERSION,
+                  kit,
+                  name,
+                  components,
+                  wires,
+                  powerOn,
+                  trainerState,
+                  updatedAt: now,
+                }
               : p
           )
         : [
             {
               id: activeBBProjectId,
+              version: SAVE_FORMAT_VERSION,
+              kit,
               name,
               description: 'Trainer Panel + Breadboard workspace',
               mode: 'breadboard' as const,
@@ -260,6 +284,7 @@ export default function App() {
     setBbWires(preset.wires);
     setBbPowerOn(true);
     setBbTrainerState(preset.trainerState ?? createDefaultTrainerState());
+    setBbKit(preset.kit ?? 'standard');
     setActiveBBExperimentId(undefined);
     navigate('breadboard');
   };
@@ -272,20 +297,24 @@ export default function App() {
     setBbWires([]);
     setBbPowerOn(true);
     setBbTrainerState(createDefaultTrainerState());
+    setBbKit('standard');
     setActiveBBExperimentId(experimentId);
     navigate('breadboard');
   };
 
   const handlePlaceICInBreadboard = (ic: ICDefinition) => {
     const id = `proj-${Date.now().toString(36)}`;
+    const isExtOnly = COMPUTER_ARCH_ONLY_ICS.some((x) => x.id === ic.id);
+    const col = ic.pinCount >= 24 ? 16 : 22;
     setActiveBBProjectId(id);
     setBbProjectName(`${ic.number} Test Bench`);
     setBbComponents([
-      { id: `ic-${ic.id}`, kind: 'IC', icId: ic.id, label: `U1: ${ic.number}`, col: 22, row: 'E' },
+      { id: `ic-${ic.id}`, kind: 'IC', icId: ic.id, label: `U1: ${ic.number}`, col, row: 'E' },
     ]);
     setBbWires([]);
     setBbPowerOn(true);
     setBbTrainerState(createDefaultTrainerState());
+    setBbKit(isExtOnly ? 'extended' : 'standard');
     setActiveBBExperimentId(undefined);
     navigate('breadboard');
   };
@@ -482,6 +511,7 @@ export default function App() {
               initialWires={bbWires}
               initialPower={bbPowerOn}
               initialTrainerState={bbTrainerState}
+              initialKit={bbKit}
               initialExperimentId={activeBBExperimentId}
               notebook={notebook}
               onSaveNotebookEntry={(entry) => {
@@ -508,6 +538,11 @@ export default function App() {
           )}
           {section === 'sequential' && (
             <SequentialLabView
+              onLoadPresetInBreadboard={handleLoadPresetInBreadboard}
+            />
+          )}
+          {section === 'computer-arch' && (
+            <ComputerArchLabView
               onLoadPresetInBreadboard={handleLoadPresetInBreadboard}
             />
           )}
@@ -591,6 +626,7 @@ export default function App() {
                   setBbComponents([]);
                   setBbWires([]);
                   setBbPowerOn(true);
+                  setBbKit('standard');
                   setActiveBBExperimentId(undefined);
                   navigate('breadboard');
                 } else {

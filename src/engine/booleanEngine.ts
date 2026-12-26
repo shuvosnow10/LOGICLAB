@@ -431,6 +431,8 @@ export function simplifyMinterms(
   if (selected.length === 0) return '0';
   if (selected.some((pi) => pi.bits === '-'.repeat(n))) return '1';
 
+  const sep = vars.some((v) => v.length > 1) ? ' · ' : '';
+
   return selected
     .map((pi) => {
       const term = pi.bits
@@ -440,7 +442,7 @@ export function simplifyMinterms(
           return b === '1' ? vars[idx] : `${vars[idx]}'`;
         })
         .filter(Boolean)
-        .join('');
+        .join(sep);
       return term || '1';
     })
     .join(' + ');
@@ -519,6 +521,7 @@ export function analyzeBooleanExpression(
       else maxterms.push(i);
     }
 
+    const canonicalSep = variables.some((v) => v.length > 1) ? ' · ' : '';
     const canonicalSOP =
       minterms.length === 0
         ? '0'
@@ -529,7 +532,7 @@ export function analyzeBooleanExpression(
                   const val = (m >> (variables.length - 1 - idx)) & 1;
                   return val === 1 ? v : `${v}'`;
                 })
-                .join('')
+                .join(canonicalSep)
             )
             .join(' + ');
 

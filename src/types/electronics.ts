@@ -22,13 +22,22 @@ export type NavSection =
   | 'logic-design'
   | 'combinational'
   | 'sequential'
+  | 'computer-arch'
   | 'practical-lab'
   | 'challenges'
   | 'truth-table'
   | 'projects'
   | 'settings';
 
-export type PinDirection = 'INPUT' | 'OUTPUT' | 'VCC' | 'GND' | 'CLOCK' | 'NC';
+export type PinDirection =
+  | 'INPUT'
+  | 'OUTPUT'
+  | 'BIDIR'
+  | 'ANALOG'
+  | 'VCC'
+  | 'GND'
+  | 'CLOCK'
+  | 'NC';
 
 export interface ICPin {
   number: number;
@@ -38,7 +47,20 @@ export interface ICPin {
   activeLow?: boolean;
 }
 
-export type ICFamily = 'TTL (74LS)' | 'CMOS (CD4000)';
+export type ICFamily =
+  | 'TTL (74LS)'
+  | 'CMOS (CD4000)'
+  | 'CMOS (SRAM)'
+  | 'CMOS (EEPROM)'
+  | 'Timer / Analog';
+
+export type BoardId = 'core' | 'bb2' | 'bb3';
+
+export type KitType = 'standard' | 'extended';
+
+export type BodyWidth = 'narrow' | 'wide';
+
+export type DIPPinCount = 8 | 14 | 16 | 20 | 24 | 28 | 40;
 
 export interface ICDefinition {
   id: string;
@@ -52,8 +74,14 @@ export interface ICDefinition {
     | 'Combinational MSI'
     | 'Flip-Flops'
     | 'Counters'
-    | 'Arithmetic';
-  pinCount: 14 | 16;
+    | 'Arithmetic'
+    | 'Registers'
+    | 'Shift Registers'
+    | 'Bus Buffers'
+    | 'Memory'
+    | 'Clock Generation';
+  pinCount: DIPPinCount;
+  bodyWidth?: BodyWidth;
   description: string;
   datasheetSummary: string;
   supplyVoltage: string;
@@ -89,10 +117,18 @@ export type PanelTerminalId =
   | 'P:SEG_D'
   | 'P:SEG_DP';
 
+export type PowerStripPolarity = 'VCC' | 'GND';
+
 export type HoleId =
-  | `T:${number}:${BreadboardRow}` // e.g. T:14:E
-  | `R:${RailId}:${number}` // e.g. R:TOP_POS:1..50
-  | PanelTerminalId;
+  | `T:${number}:${BreadboardRow}` // core breadboard e.g. T:14:E
+  | `R:${RailId}:${number}` // core breadboard rail e.g. R:TOP_POS:1..50
+  | PanelTerminalId
+  | `BB2-T:${number}:${BreadboardRow}`
+  | `BB2-R:${RailId}:${number}`
+  | `BB2-PWR:${PowerStripPolarity}:${number}`
+  | `BB3-T:${number}:${BreadboardRow}`
+  | `BB3-R:${RailId}:${number}`
+  | `BB3-PWR:${PowerStripPolarity}:${number}`;
 
 export type ClockMode = 'RUN' | 'HIGH' | 'LOW';
 
@@ -104,6 +140,7 @@ export interface TrainerPanelState {
   clockRunning: boolean;
   pulseA: '0' | '1';
   pulseB: '0' | '1';
+  ne555Phase?: '0' | '1';
 }
 
 export type BreadboardComponentKind =
@@ -131,6 +168,8 @@ export interface BreadboardComponent {
   kind: BreadboardComponentKind;
   label: string;
   icId?: string; // e.g., '7408'
+  /** Target board module (defaults to 'core' when omitted) */
+  boardId?: BoardId;
   /** Column (1..63) for leftmost pin or placement hole */
   col: number;
   /** Row for single/two-pin parts, or 'E' for straddling DIP ICs */
@@ -193,6 +232,8 @@ export interface BreadboardSimMemory {
   netStates: Record<string, LogicState>;
   /** Tracks which IC units were powered on the previous call */
   poweredUnits: Record<string, boolean>;
+  /** Non-volatile storage (28C16 / 28C64 EEPROM) preserved across power off/on */
+  nonVolatileMemory?: Record<string, Record<string, number | string>>;
   /** Signature string to detect whether simulation memory changed */
   signature: string;
 }
@@ -258,6 +299,8 @@ export interface BreadboardSimulationResult {
 
 export interface SavedProject {
   id: string;
+  version?: number;
+  kit?: KitType;
   name: string;
   description: string;
   mode: 'breadboard' | 'schematic';

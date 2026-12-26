@@ -18,9 +18,11 @@ export const UNVERIFIED_ICS: UnverifiedICNotice[] = [
 
 /**
  * Validates every IC definition in a catalog:
- * - pinCount must be 14 or 16
+ * - pinCount must be 14, 16, 24, 28, or 40
  * - pins array must contain exact pin numbers 1..pinCount with no duplicates or gaps
  */
+const SUPPORTED_DIP_PIN_COUNTS = new Set([8, 14, 16, 20, 24, 28, 40]);
+
 export function validateICCatalog(catalog: ICDefinition[]): ICDefinition[] {
   const seenIds = new Set<string>();
   for (const ic of catalog) {
@@ -29,7 +31,7 @@ export function validateICCatalog(catalog: ICDefinition[]): ICDefinition[] {
     }
     seenIds.add(ic.id);
 
-    if (ic.pinCount !== 14 && ic.pinCount !== 16) {
+    if (!SUPPORTED_DIP_PIN_COUNTS.has(ic.pinCount)) {
       throw new Error(`IC "${ic.number}" has unsupported pinCount ${ic.pinCount}.`);
     }
 
@@ -283,7 +285,22 @@ const RAW_IC_CATALOG: ICDefinition[] = [
     datasheetSummary: "Y = (A ⊕ B)' · Outputs HIGH when both inputs match",
     supplyVoltage: '4.75V – 5.25V',
     propagationDelay: '18 ns typical',
-    pins: quadGatePins('XNOR'),
+    pins: [
+      { number: 1, name: '1A', direction: 'INPUT', description: 'XNOR Gate 1 Input A' },
+      { number: 2, name: '1B', direction: 'INPUT', description: 'XNOR Gate 1 Input B' },
+      { number: 3, name: '1Y', direction: 'OUTPUT', description: 'XNOR Gate 1 Output' },
+      { number: 4, name: '2Y', direction: 'OUTPUT', description: 'XNOR Gate 2 Output' },
+      { number: 5, name: '2A', direction: 'INPUT', description: 'XNOR Gate 2 Input A' },
+      { number: 6, name: '2B', direction: 'INPUT', description: 'XNOR Gate 2 Input B' },
+      { number: 7, name: 'GND', direction: 'GND', description: 'Ground (0V)' },
+      { number: 8, name: '3A', direction: 'INPUT', description: 'XNOR Gate 3 Input A' },
+      { number: 9, name: '3B', direction: 'INPUT', description: 'XNOR Gate 3 Input B' },
+      { number: 10, name: '3Y', direction: 'OUTPUT', description: 'XNOR Gate 3 Output' },
+      { number: 11, name: '4Y', direction: 'OUTPUT', description: 'XNOR Gate 4 Output' },
+      { number: 12, name: '4A', direction: 'INPUT', description: 'XNOR Gate 4 Input A' },
+      { number: 13, name: '4B', direction: 'INPUT', description: 'XNOR Gate 4 Input B' },
+      { number: 14, name: 'VCC', direction: 'VCC', description: 'Supply Voltage (+5V)' },
+    ],
     functionTable: {
       headers: ['A', 'B', "Y = (A⊕B)'"],
       rows: [
@@ -1025,10 +1042,23 @@ const RAW_IC_CATALOG: ICDefinition[] = [
 
 export const IC_LIBRARY: ICDefinition[] = validateICCatalog(RAW_IC_CATALOG);
 
+const EXTENDED_IC_REGISTRY: ICDefinition[] = [];
+
+export function registerExtendedCatalogICs(ics: ICDefinition[]): void {
+  const validated = validateICCatalog(ics);
+  for (const ic of validated) {
+    if (!IC_LIBRARY.some((existing) => existing.id === ic.id) &&
+        !EXTENDED_IC_REGISTRY.some((existing) => existing.id === ic.id)) {
+      EXTENDED_IC_REGISTRY.push(ic);
+    }
+  }
+}
+
 export function getICById(id?: string): ICDefinition | undefined {
   if (!id) return undefined;
   const norm = id.trim().toUpperCase();
-  return IC_LIBRARY.find(
+  const all = [...IC_LIBRARY, ...EXTENDED_IC_REGISTRY];
+  return all.find(
     (ic) =>
       ic.id.toUpperCase() === norm ||
       ic.number.toUpperCase() === norm ||

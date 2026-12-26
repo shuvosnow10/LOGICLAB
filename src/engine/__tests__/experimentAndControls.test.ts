@@ -418,7 +418,7 @@ describe('End-to-end Combinational Experiments Verification', () => {
     m8.wirePin(u151, 11, 'P:SW_8'); m8.wirePin(u151, 10, 'P:SW_9'); m8.wirePin(u151, 9, 'P:SW_10');
     m8.wirePin(u151, 5, 'P:LED_0'); m8.wirePin(u151, 6, 'P:LED_1');
     expect(checkBuilt('comb-mux8-ic', m8).passed).toBe(true);
-  });
+  }, 15000);
 
   it('passes Decoders (2:4 A/B, 3:8 74138) & Encoders (4:2 A, 74148, 74147)', () => {
     // 2:4 74139

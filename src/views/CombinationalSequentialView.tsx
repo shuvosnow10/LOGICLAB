@@ -5,6 +5,7 @@ import {
   SEQUENTIAL_MODULES,
 } from '../engine/experimentsData';
 import { BREADBOARD_PRESETS, BreadboardPreset } from '../engine/presetsAndStorage';
+import { getCombinationalBreadboardPreset } from '../engine/combinationalBreadboardPresets';
 
 export function CombinationalLabView({
   onLoadPresetInBreadboard,
@@ -94,11 +95,7 @@ export function CombinationalLabView({
             <button
               type="button"
               onClick={() =>
-                onLoadPresetInBreadboard(
-                  exp.id === 'half-adder'
-                    ? BREADBOARD_PRESETS[1]
-                    : BREADBOARD_PRESETS[0]
-                )
+                onLoadPresetInBreadboard(getCombinationalBreadboardPreset(exp.id))
               }
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 text-white dark:bg-[#00D9FF] dark:text-[#080B12] cursor-pointer whitespace-nowrap shrink-0"
             >

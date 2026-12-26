@@ -2,6 +2,7 @@ import {
   BreadboardComponent,
   BreadboardWire,
   ChallengeProgress,
+  KitType,
   LabNotebookEntry,
   SavedProject,
   SchematicNode,
@@ -9,6 +10,9 @@ import {
   TrainerPanelState,
 } from '../types/electronics';
 import { createDefaultTrainerState } from './breadboardEngine';
+import { getHoleBoardId } from './sceneModules';
+
+export const SAVE_FORMAT_VERSION = 2;
 
 const PROJECTS_KEY = 'logiclab_projects_v1';
 const NOTEBOOK_KEY = 'logiclab_notebook_v1';
@@ -19,9 +23,42 @@ export interface BreadboardPreset {
   id: string;
   name: string;
   description: string;
+  kit?: KitType;
   components: BreadboardComponent[];
   wires: BreadboardWire[];
   trainerState?: TrainerPanelState;
+}
+
+export function inferProjectKit(
+  proj: Pick<SavedProject, 'kit' | 'components' | 'wires'>
+): KitType {
+  if (proj.kit === 'extended' || proj.kit === 'standard') {
+    return proj.kit;
+  }
+  const hasExpansionComp = (proj.components ?? []).some(
+    (c) => (c.boardId ?? 'core') !== 'core'
+  );
+  const hasExpansionWire = (proj.wires ?? []).some(
+    (w) => getHoleBoardId(w.from) !== 'core' || getHoleBoardId(w.to) !== 'core'
+  );
+  return hasExpansionComp || hasExpansionWire ? 'extended' : 'standard';
+}
+
+export function migrateSavedProject(raw: SavedProject): SavedProject {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Invalid project record.');
+  }
+  const components = Array.isArray(raw.components) ? raw.components : [];
+  const wires = Array.isArray(raw.wires) ? raw.wires : [];
+  const kit = inferProjectKit({ kit: raw.kit, components, wires });
+  return {
+    ...raw,
+    version: SAVE_FORMAT_VERSION,
+    kit,
+    components,
+    wires,
+    powerOn: raw.powerOn ?? true,
+  };
 }
 
 const switchesWith = (vals: Record<number, '0' | '1'>): ('0' | '1')[] =>
@@ -182,7 +219,22 @@ export const SCHEMATIC_PRESETS: SchematicPreset[] = [
 export function loadProjects(): SavedProject[] {
   try {
     const raw = localStorage.getItem(PROJECTS_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((raw) => {
+          const p = raw as SavedProject;
+          if (
+            p.version !== undefined ||
+            p.kit !== undefined ||
+            inferProjectKit(p) === 'extended'
+          ) {
+            return migrateSavedProject(p);
+          }
+          return p;
+        });
+      }
+    }
   } catch {
     // ignore storage errors
   }
@@ -190,6 +242,8 @@ export function loadProjects(): SavedProject[] {
   const initial: SavedProject[] = [
     {
       id: 'proj-default-1',
+      version: SAVE_FORMAT_VERSION,
+      kit: 'standard',
       name: 'Lab 01: 74LS08 AND Gate Verification',
       description: 'Starter trainer circuit verifying TTL 74LS08 AND gate operation.',
       mode: 'breadboard',
@@ -202,6 +256,8 @@ export function loadProjects(): SavedProject[] {
     },
     {
       id: 'proj-default-2',
+      version: SAVE_FORMAT_VERSION,
+      kit: 'standard',
       name: 'Lab 02: 1-Bit Full Adder Schematic',
       description: 'Combinational full adder schematic using XOR, AND, and OR gates.',
       mode: 'schematic',

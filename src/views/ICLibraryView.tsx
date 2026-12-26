@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { ArrowRight, Search } from 'lucide-react';
-import { IC_LIBRARY, filterICCatalog } from '../engine/icLibraryData';
+import {
+  COMPUTER_ARCH_IC_LIBRARY,
+  filterExtendedICCatalog,
+} from '../engine/icLibraryData';
 import { DipICPinoutDiagram } from '../components/LogicSymbols';
 import { ICDefinition } from '../types/electronics';
 
@@ -10,16 +13,24 @@ interface ICLibraryViewProps {
 
 export function ICLibraryView({ onLoadICInBreadboard }: ICLibraryViewProps) {
   const [search, setSearch] = useState('');
-  const [familyFilter, setFamilyFilter] = useState<'ALL' | 'TTL (74LS)' | 'CMOS (CD4000)'>('ALL');
-  const [selectedId, setSelectedId] = useState(IC_LIBRARY[0].id);
+  const [familyFilter, setFamilyFilter] = useState<'ALL' | 'TTL (74LS)' | 'CMOS (CD4000)' | 'Memory / Timer'>('ALL');
+  const [selectedId, setSelectedId] = useState(COMPUTER_ARCH_IC_LIBRARY[0].id);
   const [highlightPin, setHighlightPin] = useState<number | null>(null);
 
-  const seriesArg =
-    familyFilter === 'ALL' ? 'ALL' : familyFilter.includes('TTL') ? 'TTL' : 'CMOS';
-  const filtered = filterICCatalog(search, seriesArg);
+  const filtered =
+    familyFilter === 'Memory / Timer'
+      ? filterExtendedICCatalog(search, 'ALL').filter(
+          (ic) => ic.category === 'Memory' || ic.category === 'Clock Generation'
+        )
+      : filterExtendedICCatalog(
+          search,
+          familyFilter === 'ALL' ? 'ALL' : familyFilter.includes('TTL') ? 'TTL' : 'CMOS'
+        );
 
   const selectedIC =
-    IC_LIBRARY.find((ic) => ic.id === selectedId) ?? filtered[0] ?? IC_LIBRARY[0];
+    COMPUTER_ARCH_IC_LIBRARY.find((ic) => ic.id === selectedId) ??
+    filtered[0] ??
+    COMPUTER_ARCH_IC_LIBRARY[0];
 
   const selectedPinInfo = highlightPin
     ? selectedIC.pins.find((p) => p.number === highlightPin)
@@ -33,7 +44,7 @@ export function ICLibraryView({ onLoadICInBreadboard }: ICLibraryViewProps) {
             Digital IC Datasheet &amp; Pinout Library
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Verified 74LS TTL and CD4000 CMOS DIP-14 / DIP-16 integrated circuits.
+            Verified 74LS TTL, CD4000 CMOS, SRAM/EEPROM memory, and NE555 DIP integrated circuits.
           </p>
         </div>
 
@@ -44,12 +55,12 @@ export function ICLibraryView({ onLoadICInBreadboard }: ICLibraryViewProps) {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search 7400, 7490, MUX, 4017..."
+              placeholder="Search 7400, 74163, 28C16, 555..."
               className="pl-9 pr-3 py-2 rounded-lg text-xs bg-white dark:bg-[#111827] border border-slate-300 dark:border-slate-700 w-56"
             />
           </div>
           <div className="inline-flex p-1 rounded-lg bg-slate-200/80 dark:bg-[#111827] border border-slate-300 dark:border-slate-800">
-            {(['ALL', 'TTL (74LS)', 'CMOS (CD4000)'] as const).map((fam) => (
+            {(['ALL', 'TTL (74LS)', 'CMOS (CD4000)', 'Memory / Timer'] as const).map((fam) => (
               <button
                 key={fam}
                 type="button"

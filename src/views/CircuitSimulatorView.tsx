@@ -231,6 +231,28 @@ export function CircuitSimulatorView({
   } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
+  const finishNodeDrag = useCallback(() => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (drag && drag.moved) {
+      setHistory((h) => [...h.slice(-30), { nodes: drag.startNodes, wires }]);
+      setFuture([]);
+    }
+  }, [wires]);
+
+  useEffect(() => {
+    const onWindowPointerUp = () => {
+      if (dragRef.current) finishNodeDrag();
+      panDragRef.current = null;
+    };
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
+    };
+  }, [finishNodeDrag]);
+
   useEffect(() => {
     if (initialNodes) setNodes(initialNodes);
     if (initialWires) setWires(initialWires);
@@ -359,6 +381,14 @@ export function CircuitSimulatorView({
   const toSvgCoords = useCallback((clientX: number, clientY: number) => {
     if (!svgRef.current) return { x: 0, y: 0 };
     const rect = svgRef.current.getBoundingClientRect();
+    if (
+      !Number.isFinite(clientX) ||
+      !Number.isFinite(clientY) ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return { x: CANVAS_W / 2, y: CANVAS_H / 2 };
+    }
     return {
       x: ((clientX - rect.left) / rect.width) * CANVAS_W,
       y: ((clientY - rect.top) / rect.height) * CANVAS_H,
@@ -899,6 +929,10 @@ export function CircuitSimulatorView({
                     setCursorSvgPos(pt);
                   }
                   if (!dragRef.current) return;
+                  if (e.buttons === 0) {
+                    finishNodeDrag();
+                    return;
+                  }
                   const { nodeId, offsetX, offsetY } = dragRef.current;
                   dragRef.current.moved = true;
                   setNodes((prev) =>
@@ -913,16 +947,8 @@ export function CircuitSimulatorView({
                     )
                   );
                 }}
-                onPointerUp={() => {
-                  if (dragRef.current && dragRef.current.moved) {
-                    setHistory((h) => [
-                      ...h.slice(-30),
-                      { nodes: dragRef.current!.startNodes, wires },
-                    ]);
-                    setFuture([]);
-                  }
-                  dragRef.current = null;
-                }}
+                onPointerUp={finishNodeDrag}
+                onPointerCancel={finishNodeDrag}
               >
                 {/* Live Dashed Wire Preview */}
                 {pendingOriginPos && cursorSvgPos && (

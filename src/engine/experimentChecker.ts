@@ -1,9 +1,11 @@
 import {
+  BoardId,
   BreadboardComponent,
   BreadboardSimMemory,
   BreadboardSimulationResult,
   BreadboardWire,
   HoleId,
+  KitType,
   LogicState,
   PanelTerminalId,
   TrainerPanelState,
@@ -11,9 +13,11 @@ import {
 import {
   BREADBOARD_COLS,
   createDefaultTrainerState,
+  formatComponentDisplayName,
   getHoleStripKey,
   simulateBreadboard,
 } from './breadboardEngine';
+import { getSceneModules } from './sceneModules';
 import { COMBINATIONAL_EXPERIMENTS } from './experimentCombinationalData';
 import { SEQUENTIAL_EXPERIMENTS } from './experimentSequentialData';
 import {
@@ -85,7 +89,8 @@ export function getRequiredICCounts(exp: LabExperiment): { icId: string; count: 
  */
 export function placeExperimentRequiredICs(
   exp: LabExperiment,
-  existingComponents: BreadboardComponent[]
+  existingComponents: BreadboardComponent[],
+  kit: KitType = 'standard'
 ): { nextComponents: BreadboardComponent[]; addedCount: number } {
   if (exp.requiredICs.length === 0) {
     return { nextComponents: existingComponents, addedCount: 0 };
@@ -94,32 +99,42 @@ export function placeExperimentRequiredICs(
   const next = [...existingComponents];
   const reqs = getRequiredICCounts(exp);
 
-  const occupiedCols = new Set<number>();
+  const candidateBoards: BoardId[] = getSceneModules(kit).map((m) => m.id);
+  const occupiedByBoard = new Map<BoardId, Set<number>>();
+  for (const bId of candidateBoards) occupiedByBoard.set(bId, new Set<number>());
+
   for (const c of next) {
     if (c.kind !== 'IC') continue;
+    const bId: BoardId = c.boardId ?? 'core';
+    if (!occupiedByBoard.has(bId)) occupiedByBoard.set(bId, new Set<number>());
+    const set = occupiedByBoard.get(bId)!;
     const def = getICById(c.icId);
     const half = def ? def.pinCount / 2 : 7;
     for (let col = c.col; col < c.col + half; col++) {
-      occupiedCols.add(col);
+      set.add(col);
     }
   }
 
-  const findFreeStartCol = (half: number): number | null => {
-    // Prefer starting near column 6 with a 2-column gap between ICs when possible
+  const findFreeStartCol = (
+    half: number
+  ): { boardId: BoardId; col: number } | null => {
     const preferredStarts: number[] = [];
     for (let c = 6; c <= BREADBOARD_COLS - half + 1; c++) preferredStarts.push(c);
     for (let c = 1; c < 6; c++) preferredStarts.push(c);
 
-    for (const pad of [2, 1, 0]) {
-      for (const startCol of preferredStarts) {
-        let free = true;
-        for (let cc = startCol - pad; cc < startCol + half + pad; cc++) {
-          if (cc >= 1 && cc <= BREADBOARD_COLS && occupiedCols.has(cc)) {
-            free = false;
-            break;
+    for (const bId of candidateBoards) {
+      const occupiedCols = occupiedByBoard.get(bId)!;
+      for (const pad of [2, 1, 0]) {
+        for (const startCol of preferredStarts) {
+          let free = true;
+          for (let cc = startCol - pad; cc < startCol + half + pad; cc++) {
+            if (cc >= 1 && cc <= BREADBOARD_COLS && occupiedCols.has(cc)) {
+              free = false;
+              break;
+            }
           }
+          if (free) return { boardId: bId, col: startCol };
         }
-        if (free) return startCol;
       }
     }
     return null;
@@ -136,9 +151,10 @@ export function placeExperimentRequiredICs(
     const half = icDef.pinCount / 2;
 
     for (let k = 0; k < missing; k++) {
-      const startCol = findFreeStartCol(half);
-      if (startCol === null) break;
-      for (let col = startCol; col < startCol + half; col++) {
+      const slot = findFreeStartCol(half);
+      if (!slot) break;
+      const occupiedCols = occupiedByBoard.get(slot.boardId)!;
+      for (let col = slot.col; col < slot.col + half; col++) {
         occupiedCols.add(col);
       }
       next.push({
@@ -146,7 +162,8 @@ export function placeExperimentRequiredICs(
         kind: 'IC',
         icId,
         label: `U${uIndex++}: ${icDef.number}`,
-        col: startCol,
+        ...(slot.boardId !== 'core' ? { boardId: slot.boardId } : {}),
+        col: slot.col,
         row: 'E',
       });
       addedCount++;
@@ -195,7 +212,7 @@ export function evaluateExperimentChecklist(
       const pwr = simResult.poweredICs[c.id];
       return !pwr?.hasVcc || !pwr?.hasGnd;
     })
-    .map((c) => c.label);
+    .map((c) => formatComponentDisplayName(c));
 
   const connectedPanels = getPanelWireTargets(wires);
   const missingInputs = exp.inputs.filter((inp) => !connectedPanels.has(inp.terminalId));
@@ -327,7 +344,7 @@ export function runExperimentCheck(
       const miss: string[] = [];
       if (!pwr?.hasVcc) miss.push(`VCC Pin ${vccPin ?? '?'}`);
       if (!pwr?.hasGnd) miss.push(`GND Pin ${gndPin ?? '?'}`);
-      diagnostics.push(`${c.label} is missing power (${miss.join(' and ')}).`);
+      diagnostics.push(`${formatComponentDisplayName(c)} is missing power (${miss.join(' and ')}).`);
     }
   }
 

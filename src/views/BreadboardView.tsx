@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  Bot,
   CheckCircle2,
   Copy,
   Download,
@@ -39,13 +40,21 @@ import {
   RAIL_HOLES,
   TOP_ROWS,
   createDefaultTrainerState,
+  formatComponentDisplayName,
+  formatReadableHoleName,
   getComponentPinPlacements,
   getHoleStripKey,
   getPanelTerminalLabel,
+  makePowerStripHoleId,
+  makeRailHoleId,
+  makeTerminalHoleId,
   migrateLegacyBreadboardCircuit,
+  parseHoleId,
   simulateBreadboard,
+  validateICPlacement as validateICPlacementEngine,
 } from '../engine/breadboardEngine';
 import {
+  EXTENDED_MIN_ZOOM,
   FIT_PADDING,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -53,6 +62,7 @@ import {
   clamp,
   clampPan,
   computeFitView,
+  computeModuleFocusView,
   computeScrollbarMetrics,
   getZoomAdaptiveMetrics,
   panBy,
@@ -61,6 +71,14 @@ import {
   zoomAtPoint,
 } from '../engine/breadboardViewport';
 import {
+  POWER_STRIP_HOLES,
+  canSwitchKit,
+  getBoardOrigin,
+  getPowerStripSocketCoords,
+  getSceneBounds,
+  getSceneModule,
+} from '../engine/sceneModules';
+import {
   FullscreenDisplayMode,
   enterWorkspaceFullscreen,
   exitWorkspaceFullscreen,
@@ -68,7 +86,16 @@ import {
   shouldToggleFullscreenHotkey,
   syncFullscreenChange,
 } from '../engine/fullscreenController';
-import { IC_LIBRARY, UNVERIFIED_ICS, filterICCatalog, getICById } from '../engine/icLibraryData';
+import {
+  COMPUTER_ARCH_CATEGORIES,
+  COMPUTER_ARCH_IC_LIBRARY,
+  ComputerArchCategoryFilter,
+  IC_LIBRARY,
+  UNVERIFIED_ICS,
+  filterExtendedICCatalog,
+  filterICCatalog,
+  getICById,
+} from '../engine/icLibraryData';
 import {
   BREADBOARD_PRESETS,
   loadCustomWireColors,
@@ -89,6 +116,12 @@ import {
 } from '../engine/experimentChecker';
 import { ExperimentCheckResult, ExperimentDomain } from '../engine/experimentTypes';
 import {
+  SelfTestReport,
+  getSelfTestCapability,
+  runTrainerSelfTest,
+} from '../engine/selfTestRunner';
+import {
+  BoardId,
   BreadboardComponent,
   BreadboardRow,
   BreadboardSimMemory,
@@ -98,6 +131,7 @@ import {
   ExperimentTier,
   HoleId,
   ICDefinition,
+  KitType,
   LabNotebookEntry,
   LogicState,
   PanelTerminalId,
@@ -111,14 +145,22 @@ import {
 import { LogicStateBadge } from '../components/LogicSymbols';
 import { WaveformDrawer } from '../components/WaveformDrawer';
 import { ClockModeSelector, WireCableGraphic } from '../components/TrainerSvgOverlays';
+import { ExpansionModulesLayer } from '../components/ExpansionModulesLayer';
 import { WireColorPopover } from '../components/ExperimentVisuals';
 import { ExperimentLabPanel } from '../components/ExperimentLabPanel';
+import { AssistantPanel } from '../assistant/AssistantPanel';
+import {
+  BuildCircuitContextInput,
+  buildCircuitContext,
+} from '../assistant/buildContext';
+import { isAssistantPanelTarget } from '../assistant/chatStorage';
 
 interface BreadboardViewProps {
   initialComponents?: BreadboardComponent[];
   initialWires?: BreadboardWire[];
   initialPower?: boolean;
   initialTrainerState?: TrainerPanelState;
+  initialKit?: KitType;
   initialExperimentId?: string | null;
   notebook?: Record<string, LabNotebookEntry>;
   onSaveNotebookEntry?: (entry: LabNotebookEntry) => void;
@@ -129,7 +171,8 @@ interface BreadboardViewProps {
     components: BreadboardComponent[],
     wires: BreadboardWire[],
     powerOn: boolean,
-    trainerState?: TrainerPanelState
+    trainerState?: TrainerPanelState,
+    kit?: KitType
   ) => void;
 }
 
@@ -209,6 +252,9 @@ export function formatHoleCoordinate(hole: HoleId): string {
   if (hole.startsWith('P:')) {
     return getPanelTerminalLabel(hole as PanelTerminalId);
   }
+  if (hole.startsWith('BB2-') || hole.startsWith('BB3-')) {
+    return formatReadableHoleName(hole);
+  }
   if (hole.startsWith('R:')) {
     const [, railId, idxStr] = hole.split(':');
     const labels: Record<RailId, string> = {
@@ -226,6 +272,32 @@ export function formatHoleCoordinate(hole: HoleId): string {
 export function getHoleCoords(hole: HoleId): { x: number; y: number } {
   if (hole.startsWith('P:')) {
     return PANEL_TERMINAL_COORDS[hole as PanelTerminalId] ?? { x: 100, y: 100 };
+  }
+  const parsed = parseHoleId(hole);
+  if (parsed && parsed.boardId !== 'core') {
+    if (parsed.kind === 'PWR') {
+      return getPowerStripSocketCoords(parsed.boardId, parsed.polarity, parsed.index);
+    }
+    const origin = getBoardOrigin(parsed.boardId);
+    if (parsed.kind === 'RAIL') {
+      const group = Math.floor((parsed.index - 1) / 5);
+      const inGroup = (parsed.index - 1) % 5;
+      const visualCol = 2 + group * 6 + inGroup;
+      const x = origin.x + LEFT_PAD + (visualCol - 1) * COL_PITCH;
+      const yMap: Record<RailId, number> = {
+        TOP_POS: origin.y + TOP_RAIL_Y1,
+        TOP_NEG: origin.y + TOP_RAIL_Y2,
+        BOT_POS: origin.y + BOT_RAIL_Y1,
+        BOT_NEG: origin.y + BOT_RAIL_Y2,
+      };
+      return { x, y: yMap[parsed.railId] ?? origin.y + TOP_RAIL_Y1 };
+    }
+    if (parsed.kind === 'TERMINAL') {
+      return {
+        x: origin.x + LEFT_PAD + (parsed.col - 1) * COL_PITCH,
+        y: origin.y + (TOP_ROW_Y[parsed.row] ?? 162),
+      };
+    }
   }
   if (hole.startsWith('R:')) {
     const [, railId, idxStr] = hole.split(':');
@@ -250,7 +322,7 @@ export function getHoleCoords(hole: HoleId): { x: number; y: number } {
   };
 }
 
-// Precompute all 876 endpoints (830 breadboard holes + 46 trainer terminals)
+// Precompute all 876 core endpoints (830 breadboard holes + 46 trainer terminals)
 const ALL_ENDPOINT_COORDS: { id: HoleId; x: number; y: number }[] = (() => {
   const list: { id: HoleId; x: number; y: number }[] = [];
   for (const term of ALL_PANEL_TERMINALS) {
@@ -271,10 +343,41 @@ const ALL_ENDPOINT_COORDS: { id: HoleId; x: number; y: number }[] = (() => {
   return list;
 })();
 
-function findClosestEndpoint(x: number, y: number, maxDist = 20): HoleId | null {
+const EXTENDED_ENDPOINT_COORDS: { id: HoleId; x: number; y: number }[] = (() => {
+  const list = [...ALL_ENDPOINT_COORDS];
+  (['bb2', 'bb3'] as const).forEach((boardId) => {
+    (['TOP_POS', 'TOP_NEG', 'BOT_POS', 'BOT_NEG'] as RailId[]).forEach((rail) => {
+      for (let i = 1; i <= RAIL_HOLES; i++) {
+        const id = makeRailHoleId(boardId, rail, i);
+        list.push({ id, ...getHoleCoords(id) });
+      }
+    });
+    for (let c = 1; c <= BREADBOARD_COLS; c++) {
+      for (const r of [...TOP_ROWS, ...BOT_ROWS]) {
+        const id = makeTerminalHoleId(boardId, c, r);
+        list.push({ id, ...getHoleCoords(id) });
+      }
+    }
+    for (let idx = 1; idx <= POWER_STRIP_HOLES; idx++) {
+      for (const pol of ['VCC', 'GND'] as const) {
+        const id = makePowerStripHoleId(boardId, pol, idx);
+        list.push({ id, ...getHoleCoords(id) });
+      }
+    }
+  });
+  return list;
+})();
+
+function findClosestEndpoint(
+  x: number,
+  y: number,
+  maxDist = 20,
+  kit: KitType = 'standard'
+): HoleId | null {
   let best: HoleId | null = null;
   let bestD2 = maxDist * maxDist;
-  for (const h of ALL_ENDPOINT_COORDS) {
+  const coords = kit === 'extended' ? EXTENDED_ENDPOINT_COORDS : ALL_ENDPOINT_COORDS;
+  for (const h of coords) {
     const dx = h.x - x;
     const dy = h.y - y;
     const d2 = dx * dx + dy * dy;
@@ -378,15 +481,19 @@ const TERMINAL_HOLE_IDS: HoleId[] = (() => {
   return ids;
 })();
 
+const EMPTY_HOLE_SET: ReadonlySet<HoleId> = new Set();
+const CORE_ALL_COLS = [1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 63];
+const CORE_MAJOR_COLS = [1, 30, 63];
+
 interface BreadboardHolesLayerProps {
   holeStates: Record<string, LogicState>;
   hoverHole: HoleId | null;
-  hoverNetHoles: Set<HoleId>;
+  hoverNetHoles: ReadonlySet<HoleId>;
   wireStartHole: HoleId | null;
   onHoleSelect: (holeId: HoleId) => void;
 }
 
-const BreadboardHolesLayer = React.memo(function BreadboardHolesLayer({
+export const BreadboardHolesLayer = React.memo(function BreadboardHolesLayer({
   holeStates,
   hoverHole,
   hoverNetHoles,
@@ -583,6 +690,7 @@ export function BreadboardView({
   initialWires,
   initialPower = true,
   initialTrainerState,
+  initialKit = 'standard',
   initialExperimentId,
   notebook = {},
   onSaveNotebookEntry,
@@ -601,6 +709,7 @@ export function BreadboardView({
   );
 
   const [name, setName] = useState(projectName);
+  const [kit, setKit] = useState<KitType>(initialKit);
   const [components, setComponents] = useState<BreadboardComponent[]>(
     initialMigrated.components
   );
@@ -621,7 +730,8 @@ export function BreadboardView({
     setMigrationWarnings(initialMigrated.warnings);
     setPowerOn(initialPower);
     setName(projectName);
-  }, [initialMigrated, initialPower, projectName]);
+    setKit(initialKit);
+  }, [initialMigrated, initialPower, projectName, initialKit]);
 
   // Collapsible sidebars (start collapsed under 1400px wide) & fullscreen
   const [leftOpen, setLeftOpen] = useState(() =>
@@ -633,8 +743,11 @@ export function BreadboardView({
   const [leftTab, setLeftTab] = useState<'ics' | 'experiments'>(
     initialExperimentId ? 'experiments' : 'ics'
   );
-  const [rightTab, setRightTab] = useState<'inspector' | 'experiment'>(
+  const [rightTab, setRightTab] = useState<'inspector' | 'experiment' | 'assistant'>(
     initialExperimentId ? 'experiment' : 'inspector'
+  );
+  const [inExperimentSession, setInExperimentSession] = useState<boolean>(
+    Boolean(initialExperimentId)
   );
   const [expDomainFilter, setExpDomainFilter] = useState<'ALL' | ExperimentDomain>('ALL');
   const [expTierFilter, setExpTierFilter] = useState<'ALL' | ExperimentTier>('ALL');
@@ -654,6 +767,7 @@ export function BreadboardView({
       setActiveExpId(initialExperimentId);
       setLeftTab('experiments');
       setRightTab('experiment');
+      setInExperimentSession(true);
       setLeftOpen(true);
       setRightOpen(true);
       setExpCheckResult(null);
@@ -762,12 +876,13 @@ export function BreadboardView({
     };
   }, [onFullscreenChange]);
 
-  // Undo / Redo stacks
+  // Undo / Redo stacks (preserve kit switches alongside circuit state)
   const [history, setHistory] = useState<
     {
       components: BreadboardComponent[];
       wires: BreadboardWire[];
       trainerState: TrainerPanelState;
+      kit: KitType;
     }[]
   >([]);
   const [future, setFuture] = useState<
@@ -775,6 +890,7 @@ export function BreadboardView({
       components: BreadboardComponent[];
       wires: BreadboardWire[];
       trainerState: TrainerPanelState;
+      kit: KitType;
     }[]
   >([]);
 
@@ -782,36 +898,40 @@ export function BreadboardView({
     (
       nextComps: BreadboardComponent[],
       nextWires: BreadboardWire[],
-      nextTrainer: TrainerPanelState = trainerState
+      nextTrainer: TrainerPanelState = trainerState,
+      nextKit: KitType = kit
     ) => {
-      setHistory((h) => [...h.slice(-30), { components, wires, trainerState }]);
+      setHistory((h) => [...h.slice(-30), { components, wires, trainerState, kit }]);
       setFuture([]);
       setComponents(nextComps);
       setWires(nextWires);
       setTrainerState(nextTrainer);
+      setKit(nextKit);
     },
-    [components, wires, trainerState]
+    [components, wires, trainerState, kit]
   );
 
   const handleUndo = useCallback(() => {
     if (history.length === 0) return;
     const prev = history[history.length - 1];
-    setFuture((f) => [{ components, wires, trainerState }, ...f]);
+    setFuture((f) => [{ components, wires, trainerState, kit }, ...f]);
     setHistory((h) => h.slice(0, -1));
     setComponents(prev.components);
     setWires(prev.wires);
     setTrainerState(prev.trainerState);
-  }, [history, components, wires, trainerState]);
+    setKit(prev.kit);
+  }, [history, components, wires, trainerState, kit]);
 
   const handleRedo = useCallback(() => {
     if (future.length === 0) return;
     const next = future[0];
-    setHistory((h) => [...h, { components, wires, trainerState }]);
+    setHistory((h) => [...h, { components, wires, trainerState, kit }]);
     setFuture((f) => f.slice(1));
     setComponents(next.components);
     setWires(next.wires);
     setTrainerState(next.trainerState);
-  }, [future, components, wires, trainerState]);
+    setKit(next.kit);
+  }, [future, components, wires, trainerState, kit]);
 
   // Tool, Wire, Placement & Pan/Zoom state
   const [tool, setTool] = useState<'select' | 'wire' | 'move' | 'hand'>('wire');
@@ -839,18 +959,7 @@ export function BreadboardView({
     icId: string;
     label: string;
   } | null>(null);
-  const [selfTestResults, setSelfTestResults] = useState<{
-    steps: {
-      label: string;
-      a: LogicState;
-      b: LogicState;
-      expected: LogicState;
-      actual: LogicState;
-      ledOn: boolean;
-      pass: boolean;
-    }[];
-    allPass: boolean;
-  } | null>(null);
+  const [selfTestResults, setSelfTestResults] = useState<SelfTestReport | null>(null);
 
   // Event-driven simulation memory & Waveform Viewer state (drawer closed by default)
   const [simMemory, setSimMemory] = useState<BreadboardSimMemory | undefined>(undefined);
@@ -904,15 +1013,35 @@ export function BreadboardView({
     moved: boolean;
     origCol: number;
     origRow: BreadboardRow | RailId;
+    origBoardId: BoardId;
   } | null>(null);
   const switchDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const wasPanningRef = useRef(false);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
+  const sceneBounds = useMemo(() => getSceneBounds(kit), [kit]);
+  const activeSceneW = sceneBounds.width;
+  const activeSceneH = sceneBounds.height;
+  const activeMinZoom = kit === 'extended' ? EXTENDED_MIN_ZOOM : MIN_ZOOM;
+  const sceneDimsRef = useRef({
+    w: activeSceneW,
+    h: activeSceneH,
+    minZoom: activeMinZoom,
+    kit,
+  });
+  sceneDimsRef.current = {
+    w: activeSceneW,
+    h: activeSceneH,
+    minZoom: activeMinZoom,
+    kit,
+  };
+
   // Sidebar filtering & confirmations
   const [searchTerm, setSearchTerm] = useState('');
   const [seriesFilter, setSeriesFilter] = useState<'ALL' | 'TTL' | 'CMOS'>('ALL');
+  const [compArchCategoryFilter, setCompArchCategoryFilter] =
+    useState<ComputerArchCategoryFilter>('ALL');
   const [saveNotice, setSaveNotice] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -935,9 +1064,10 @@ export function BreadboardView({
         powerOn,
         railPowerEnabled,
         trainerState,
-        simMemory
+        simMemory,
+        kit
       ),
-    [components, wires, powerOn, railPowerEnabled, trainerState, simMemory]
+    [components, wires, powerOn, railPowerEnabled, trainerState, simMemory, kit]
   );
 
   // Commit settled engine memory & record waveform samples strictly from engine outputs
@@ -970,7 +1100,7 @@ export function BreadboardView({
         for (const comp of components) {
           const pl = getComponentPinPlacements(comp).find((p) => p.holeId === holeId);
           if (pl) {
-            label = `${comp.label} · ${pl.pinNumber}:${pl.pinName}`;
+            label = `${formatComponentDisplayName(comp)} · ${pl.pinNumber}:${pl.pinName}`;
             break;
           }
         }
@@ -1008,6 +1138,38 @@ export function BreadboardView({
     }, halfPeriodMs);
     return () => window.clearInterval(timer);
   }, [powerOn, clockMode, trainerState.clockRunning, trainerState.clockHz]);
+
+  // NE555 Astable Oscillator bridge (active strictly when a powered NE555 has Pin 2 TRIG bridged to Pin 6 THR without static clamping)
+  const hasActiveAstable555 = useMemo(() => {
+    if (!powerOn) return false;
+    return components.some((comp) => {
+      if (comp.kind !== 'IC' || comp.icId !== 'ne555') return false;
+      const pwr = simResult.poweredICs[comp.id];
+      if (!pwr?.hasVcc || !pwr?.hasGnd) return false;
+      const placements = getComponentPinPlacements(comp);
+      const trigHole = placements.find((p) => p.pinNumber === 2)?.holeId;
+      const thrHole = placements.find((p) => p.pinNumber === 6)?.holeId;
+      const rstHole = placements.find((p) => p.pinNumber === 4)?.holeId;
+      if (!trigHole || !thrHole) return false;
+      if (rstHole && simResult.holeStates[rstHole] === '0') return false;
+      return (
+        simResult.holeNets[trigHole] !== undefined &&
+        simResult.holeNets[trigHole] === simResult.holeNets[thrHole] &&
+        simResult.holeStates[trigHole] === 'Z'
+      );
+    });
+  }, [powerOn, components, simResult]);
+
+  useEffect(() => {
+    if (!hasActiveAstable555) return;
+    const timer = window.setInterval(() => {
+      setTrainerState((prev) => ({
+        ...prev,
+        ne555Phase: prev.ne555Phase === '1' ? '0' : '1',
+      }));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [hasActiveAstable555]);
 
   const selectWirePaletteColor = useCallback(
     (color: WireColor) => {
@@ -1051,6 +1213,45 @@ export function BreadboardView({
     [activeExperiment]
   );
 
+  const isExperimentMode =
+    inExperimentSession || leftTab === 'experiments' || rightTab === 'experiment';
+
+  const assistantContextInputRef = useRef<BuildCircuitContextInput>({
+    mode: { kind: 'free' },
+    kit,
+    powerOn,
+    railPowerEnabled,
+    trainerState,
+    components,
+    wires,
+    simResult,
+    selectedComponentId: selectedCompId,
+    lastCheckResult: expCheckResult,
+  });
+  assistantContextInputRef.current = {
+    mode: isExperimentMode
+      ? {
+          kind: 'experiment',
+          experimentId: activeExperiment.id,
+          title: activeExperiment.groupTitle,
+        }
+      : { kind: 'free' },
+    kit,
+    powerOn,
+    railPowerEnabled,
+    trainerState,
+    components,
+    wires,
+    simResult,
+    selectedComponentId: selectedCompId,
+    lastCheckResult: expCheckResult,
+  };
+
+  const getAssistantCircuitContext = useCallback(
+    () => buildCircuitContext(assistantContextInputRef.current),
+    []
+  );
+
   const experimentChecklist = useMemo(
     () =>
       evaluateExperimentChecklist(
@@ -1066,7 +1267,8 @@ export function BreadboardView({
   const handlePlaceExperimentICs = useCallback(() => {
     const { nextComponents, addedCount } = placeExperimentRequiredICs(
       activeExperiment,
-      components
+      components,
+      kit
     );
     if (addedCount === 0) {
       flashWireNotice('All required ICs for this experiment are already placed');
@@ -1075,7 +1277,7 @@ export function BreadboardView({
     commitState(nextComponents, wires);
     setSelectedCompId(nextComponents[nextComponents.length - 1]?.id ?? null);
     flashWireNotice(`Placed ${addedCount} required IC(s) — wire power & signals manually`);
-  }, [activeExperiment, components, wires, commitState, flashWireNotice]);
+  }, [activeExperiment, components, wires, kit, commitState, flashWireNotice]);
 
   const handleCaptureWaveformSnapshot = useCallback((): WaveformSnapshotSummary | null => {
     const channelLabels = waveformChannels.map((c) => c.label);
@@ -1197,170 +1399,90 @@ export function BreadboardView({
     [trainerState, components, wires, commitState]
   );
 
-  // Programmatic Self-Test verifying combinational, feedback latch, sequential FF, counter & MSI ICs
+  // Physical Self-Test: configures and simulates ONLY the currently selected IC
   const runSelfTest = useCallback(() => {
-    const testComps: BreadboardComponent[] = [
-      { id: 'st-ic-7408', kind: 'IC', icId: '7408', label: 'U1: 74LS08', col: 20, row: 'E' },
-    ];
-    const testWires: BreadboardWire[] = [
-      { id: 'st-w-vcc', from: 'P:VCC_POST', to: 'T:20:A', color: '#EF4444', label: '+5V VCC' },
-      { id: 'st-w-gnd', from: 'P:GND_POST', to: 'T:26:J', color: '#334155', label: 'GND' },
-      { id: 'st-w-s0', from: 'P:SW_0', to: 'T:20:H', color: '#00D9FF', label: 'S0 -> 1A' },
-      { id: 'st-w-s1', from: 'P:SW_1', to: 'T:21:I', color: '#7C5CFF', label: 'S1 -> 1B' },
-      { id: 'st-w-l0', from: 'T:22:G', to: 'P:LED_0', color: '#00E5A0', label: '1Y -> L0' },
-    ];
+    const selectedPlacedIC = components.find(
+      (c) => c.id === selectedCompId && c.kind === 'IC'
+    );
+    const placedICs = components.filter((c) => c.kind === 'IC');
+    const resolvedPendingId = pendingPlacement?.icId
+      ? getICById(pendingPlacement.icId)?.id ?? pendingPlacement.icId
+      : undefined;
+    const targetIcId =
+      pendingPlacement?.icId ??
+      selectedPlacedIC?.icId ??
+      (placedICs.length === 1 ? placedICs[0].icId : undefined);
+    const targetCompId = pendingPlacement?.icId
+      ? selectedPlacedIC && getICById(selectedPlacedIC.icId)?.id === resolvedPendingId
+        ? selectedPlacedIC.id
+        : components.find((c) => c.kind === 'IC' && getICById(c.icId)?.id === resolvedPendingId)?.id
+      : selectedPlacedIC?.id ?? (placedICs.length === 1 ? placedICs[0].id : undefined);
 
-    const combos: ['0' | '1', '0' | '1', LogicState, boolean][] = [
-      ['0', '0', '0', false],
-      ['0', '1', '0', false],
-      ['1', '0', '0', false],
-      ['1', '1', '1', true],
-    ];
+    if (!targetIcId) {
+      flashWireNotice('Select an IC on the breadboard or in the IC list to run Self-Test');
+      return;
+    }
 
-    const baseTrainer = createDefaultTrainerState();
-    const steps = combos.map(([a, b, expected, expectedLed]) => {
-      const sw = [...baseTrainer.switches];
-      sw[0] = a;
-      sw[1] = b;
-      const res = simulateBreadboard(
-        testComps,
-        testWires,
-        true,
-        true,
-        { ...baseTrainer, switches: sw }
-      );
-      const actual = res.pinStates['st-ic-7408:3'] ?? 'Z';
-      const ledOn = Boolean(res.trainerOutputs.leds[0]?.lit);
-      const pass = actual === expected && ledOn === expectedLed;
-      return {
-        label: `74LS08 S0=${a}, S1=${b} → 1Y=${expected}`,
-        a,
-        b,
-        expected,
-        actual,
-        ledOn,
-        pass,
-      };
-    });
+    const capability = getSelfTestCapability(targetIcId);
+    if (!capability.supported) {
+      flashWireNotice(capability.reason);
+      return;
+    }
 
-    // Additional sequential & feedback verification samples
-    const srComps: BreadboardComponent[] = [
-      { id: 'st-sr', kind: 'IC', icId: '7400', label: 'U: 74LS00', col: 10, row: 'E' },
-    ];
-    const srWires: BreadboardWire[] = [
-      { id: 'sr-vcc', from: 'P:VCC_POST', to: 'T:10:A', color: '#EF4444' },
-      { id: 'sr-gnd', from: 'P:GND_POST', to: 'T:16:J', color: '#334155' },
-      { id: 'sr-s', from: 'P:SW_0', to: 'T:10:H', color: '#00D9FF' },
-      { id: 'sr-r', from: 'P:SW_1', to: 'T:14:H', color: '#00D9FF' },
-      { id: 'sr-fb1', from: 'T:12:G', to: 'T:13:I', color: '#00E5A0' },
-      { id: 'sr-fb2', from: 'T:15:G', to: 'T:11:I', color: '#00E5A0' },
-    ];
-    const tSr = createDefaultTrainerState();
-    tSr.switches[0] = '0';
-    tSr.switches[1] = '1';
-    const srSet = simulateBreadboard(srComps, srWires, true, false, tSr);
-    tSr.switches[0] = '1';
-    tSr.switches[1] = '1';
-    const srHold = simulateBreadboard(srComps, srWires, true, false, tSr, srSet.nextMemory);
-    steps.push({
-      label: '74LS00 NAND Latch Set+Hold → Q=1',
-      a: '1',
-      b: '1',
-      expected: '1',
-      actual: srHold.pinStates['st-sr:3'] ?? 'X',
-      ledOn: srHold.pinStates['st-sr:3'] === '1',
-      pass: srHold.pinStates['st-sr:3'] === '1' && srHold.pinStates['st-sr:6'] === '0',
-    });
+    let report: SelfTestReport;
+    try {
+      report = runTrainerSelfTest({
+        kit,
+        icId: targetIcId,
+        componentId: targetCompId,
+        components,
+        wires,
+      });
+    } catch (err) {
+      flashWireNotice(err instanceof Error ? err.message : 'Unable to run Self-Test');
+      return;
+    }
 
-    const ffComps: BreadboardComponent[] = [
-      { id: 'st-ff', kind: 'IC', icId: '7474', label: 'U: 74LS74', col: 10, row: 'E' },
-    ];
-    const ffWires: BreadboardWire[] = [
-      { id: 'ff-vcc', from: 'P:VCC_POST', to: 'T:10:A', color: '#EF4444' },
-      { id: 'ff-gnd', from: 'P:GND_POST', to: 'T:16:J', color: '#334155' },
-      { id: 'ff-d', from: 'P:SW_0', to: 'T:11:H', color: '#00D9FF' },
-      { id: 'ff-clk', from: 'P:CLK_OUT', to: 'T:12:H', color: '#3B82F6' },
-    ];
-    const tFf = createDefaultTrainerState();
-    tFf.switches[0] = '1';
-    tFf.clockState = '0';
-    const ff0 = simulateBreadboard(ffComps, ffWires, true, false, tFf);
-    tFf.clockState = '1';
-    const ff1 = simulateBreadboard(ffComps, ffWires, true, false, tFf, ff0.nextMemory);
-    steps.push({
-      label: '74LS74 D-FF ↑ Edge D=1 → 1Q=1',
-      a: '1',
-      b: '1',
-      expected: '1',
-      actual: ff1.pinStates['st-ff:5'] ?? 'X',
-      ledOn: ff1.pinStates['st-ff:5'] === '1',
-      pass: ff1.pinStates['st-ff:5'] === '1' && ff1.pinStates['st-ff:6'] === '0',
-    });
-
-    const finalSwitches = [...baseTrainer.switches];
-    finalSwitches[0] = '1';
-    finalSwitches[1] = '1';
-    setSimMemory(undefined);
-    commitState(testComps, testWires, { ...baseTrainer, switches: finalSwitches });
     setPowerOn(true);
     setRailPowerEnabled(true);
-    setSelectedCompId('st-ic-7408');
+    setSimMemory(report.finalMemory);
+    lastSampleSigRef.current = report.finalMemory?.signature ?? '';
+    commitState(report.components, report.wires, report.trainerState, report.kit);
+    setSelectedCompId(report.testedComponentId);
     setSelectedWireId(null);
-    setSelfTestResults({
-      steps,
-      allPass: steps.every((s) => s.pass),
-    });
-  }, [commitState]);
+    setPendingPlacement(null);
+    setSelfTestResults(report);
+    setRightTab('inspector');
+    setRightOpen(true);
+  }, [kit, components, wires, selectedCompId, pendingPlacement, commitState, flashWireNotice]);
 
-  // Validate IC placement (prevents overlapping ICs or out-of-bounds)
+  // Validate IC placement (prevents non-straddling rows, overlapping ICs, or out-of-bounds)
   const validateICPlacement = useCallback(
     (
       col: number,
       icId?: string,
-      ignoreCompId?: string
-    ): { valid: boolean; reason?: string; snappedCol: number; snappedRow: BreadboardRow } => {
-      const ic = getICById(icId);
-      const half = ic ? ic.pinCount / 2 : 7;
-      const maxCol = BREADBOARD_COLS - half + 1;
-      if (col < 1 || col > maxCol) {
-        return {
-          valid: false,
-          reason: `IC needs ${half} columns (place between columns 1 and ${maxCol}).`,
-          snappedCol: Math.max(1, Math.min(maxCol, col)),
-          snappedRow: 'E',
-        };
-      }
-      for (const existing of components) {
-        if (existing.id === ignoreCompId || existing.kind !== 'IC') continue;
-        const exIc = getICById(existing.icId);
-        const exHalf = exIc ? exIc.pinCount / 2 : 7;
-        const a1 = col;
-        const a2 = col + half - 1;
-        const b1 = existing.col;
-        const b2 = existing.col + exHalf - 1;
-        if (a1 <= b2 && a2 >= b1) {
-          return {
-            valid: false,
-            reason: `Cannot place here: overlaps ${existing.label} (Cols ${b1}–${b2}).`,
-            snappedCol: col,
-            snappedRow: 'E',
-          };
-        }
-      }
-      return { valid: true, snappedCol: col, snappedRow: 'E' };
-    },
+      ignoreCompId?: string,
+      targetHole?: HoleId,
+      targetBoardId?: BoardId
+    ) =>
+      validateICPlacementEngine(col, icId, components, ignoreCompId, targetHole, targetBoardId),
     [components]
   );
 
   const placeICAtHole = useCallback(
     (spec: { icId: string; label: string }, hole: HoleId) => {
-      if (!hole.startsWith('T:')) {
+      const parsed = parseHoleId(hole);
+      if (!parsed || parsed.kind !== 'TERMINAL') {
         flashWireNotice('Place ICs across the center breadboard rows (E–F)');
         return;
       }
-      const [, cStr] = hole.split(':');
-      const col = Number(cStr);
-      const check = validateICPlacement(col, spec.icId);
+      const check = validateICPlacement(
+        parsed.col,
+        spec.icId,
+        undefined,
+        hole,
+        parsed.boardId
+      );
       if (!check.valid) {
         flashWireNotice(check.reason ?? 'Invalid IC placement');
         return;
@@ -1370,6 +1492,7 @@ export function BreadboardView({
         kind: 'IC',
         icId: spec.icId,
         label: spec.label,
+        ...(parsed.boardId !== 'core' ? { boardId: parsed.boardId } : {}),
         col: check.snappedCol,
         row: 'E',
       };
@@ -1384,21 +1507,19 @@ export function BreadboardView({
   // Suggest Red for +5V rails/posts and Black for GND rails/posts
   const getSuggestedWireColorForHole = useCallback(
     (hole: HoleId, fallback: WireColor): WireColor => {
-      if (
-        hole === 'P:VCC_POST' ||
-        hole === 'P:HIGH_SOCK' ||
-        hole.startsWith('R:TOP_POS') ||
-        hole.startsWith('R:BOT_POS')
-      ) {
+      if (hole === 'P:VCC_POST' || hole === 'P:HIGH_SOCK') {
         return '#EF4444';
       }
-      if (
-        hole === 'P:GND_POST' ||
-        hole === 'P:LOW_SOCK' ||
-        hole.startsWith('R:TOP_NEG') ||
-        hole.startsWith('R:BOT_NEG')
-      ) {
+      if (hole === 'P:GND_POST' || hole === 'P:LOW_SOCK') {
         return '#334155';
+      }
+      const parsed = parseHoleId(hole);
+      if (parsed?.kind === 'PWR') {
+        return parsed.polarity === 'VCC' ? '#EF4444' : '#334155';
+      }
+      if (parsed?.kind === 'RAIL') {
+        if (parsed.railId === 'TOP_POS' || parsed.railId === 'BOT_POS') return '#EF4444';
+        if (parsed.railId === 'TOP_NEG' || parsed.railId === 'BOT_NEG') return '#334155';
       }
       for (const comp of components) {
         const pl = getComponentPinPlacements(comp).find((p) => p.holeId === hole);
@@ -1448,20 +1569,34 @@ export function BreadboardView({
         return;
       }
 
-      if (tool === 'move' && selectedCompId && hole.startsWith('T:')) {
-        const moving = components.find((c) => c.id === selectedCompId);
-        if (!moving) return;
-        const [, cStr] = hole.split(':');
-        const targetCol = Number(cStr);
-        const check = validateICPlacement(targetCol, moving.icId, moving.id);
-        if (!check.valid) return;
+      if (tool === 'move' && selectedCompId) {
+        const parsed = parseHoleId(hole);
+        if (parsed && parsed.kind === 'TERMINAL') {
+          const moving = components.find((c) => c.id === selectedCompId);
+          if (!moving) return;
+          const check = validateICPlacement(
+            parsed.col,
+            moving.icId,
+            moving.id,
+            undefined,
+            parsed.boardId
+          );
+          if (!check.valid) return;
 
-        const updated = components.map((c) =>
-          c.id === selectedCompId ? { ...c, col: check.snappedCol, row: 'E' as const } : c
-        );
-        commitState(updated, wires);
-        setTool('select');
-        return;
+          const updated = components.map((c) =>
+            c.id === selectedCompId
+              ? {
+                  ...c,
+                  boardId: parsed.boardId === 'core' ? undefined : parsed.boardId,
+                  col: check.snappedCol,
+                  row: 'E' as const,
+                }
+              : c
+          );
+          commitState(updated, wires);
+          setTool('select');
+          return;
+        }
       }
 
       if (tool === 'wire') {
@@ -1516,8 +1651,9 @@ export function BreadboardView({
     if (!selectedCompId) return;
     const src = components.find((c) => c.id === selectedCompId);
     if (!src) return;
+    const targetBoardId: BoardId = src.boardId ?? 'core';
     const nextCol = Math.min(BREADBOARD_COLS - 8, src.col + 10);
-    const check = validateICPlacement(nextCol, src.icId);
+    const check = validateICPlacement(nextCol, src.icId, undefined, undefined, targetBoardId);
     if (!check.valid) {
       flashWireNotice(check.reason ?? 'No room to duplicate IC');
       return;
@@ -1526,6 +1662,7 @@ export function BreadboardView({
       ...src,
       id: `ic-${Date.now().toString(36)}`,
       label: `${src.label} (2)`,
+      ...(targetBoardId !== 'core' ? { boardId: targetBoardId } : {}),
       col: check.snappedCol,
       internalState: undefined,
     };
@@ -1554,17 +1691,91 @@ export function BreadboardView({
   const fitToScreen = useCallback(() => {
     const el = canvasContainerRef.current;
     if (!el || el.clientWidth < 40 || el.clientHeight < 40) return;
+    const dims = sceneDimsRef.current;
     isFittedRef.current = true;
     prevViewportRef.current = { w: el.clientWidth, h: el.clientHeight };
     setViewportSize({ w: el.clientWidth, h: el.clientHeight });
     setView(
-      computeFitView(el.clientWidth, el.clientHeight, SCENE_W, SCENE_H, FIT_PADDING)
+      computeFitView(el.clientWidth, el.clientHeight, dims.w, dims.h, FIT_PADDING, dims.minZoom)
     );
   }, []);
+
+  const focusOnModule = useCallback((modId: BoardId) => {
+    const el = canvasContainerRef.current;
+    if (!el || el.clientWidth < 40 || el.clientHeight < 40) return;
+    const mod = getSceneModule(modId);
+    const dims = sceneDimsRef.current;
+    isFittedRef.current = false;
+    setView(
+      computeModuleFocusView({
+        viewportW: el.clientWidth,
+        viewportH: el.clientHeight,
+        moduleX: mod.x,
+        moduleY: mod.y,
+        moduleW: mod.width,
+        moduleH: mod.height,
+        sceneW: dims.w,
+        sceneH: dims.h,
+        minZoom: dims.minZoom,
+      })
+    );
+  }, []);
+
+  const handleKitChange = useCallback(
+    (nextKit: KitType) => {
+      if (nextKit === kit) return;
+      const guard = canSwitchKit(nextKit, components, wires);
+      if (!guard.allowed) {
+        flashWireNotice(
+          guard.reason ?? 'Remove expansion ICs/wires before switching to Standard Kit'
+        );
+        return;
+      }
+      commitState(components, wires, trainerState, nextKit);
+      const el = canvasContainerRef.current;
+      if (el && el.clientWidth >= 40 && el.clientHeight >= 40) {
+        const nextBounds = getSceneBounds(nextKit);
+        const nextMinZoom = nextKit === 'extended' ? EXTENDED_MIN_ZOOM : MIN_ZOOM;
+        isFittedRef.current = true;
+        setView(
+          computeFitView(
+            el.clientWidth,
+            el.clientHeight,
+            nextBounds.width,
+            nextBounds.height,
+            FIT_PADDING,
+            nextMinZoom
+          )
+        );
+      }
+    },
+    [kit, components, wires, trainerState, commitState, flashWireNotice]
+  );
+
+  const handleSelectComp = useCallback((compId: string) => {
+    setSelectedCompId(compId);
+    setSelectedWireId(null);
+  }, []);
+
+  const handleStartDragComp = useCallback(
+    (comp: BreadboardComponent, clientX: number, clientY: number) => {
+      compDragRef.current = {
+        compId: comp.id,
+        startClientX: clientX,
+        startClientY: clientY,
+        moved: false,
+        origCol: comp.col,
+        origRow: comp.row,
+        origBoardId: comp.boardId ?? 'core',
+      };
+    },
+    []
+  );
 
   const zoomByCenter = useCallback((factor: number) => {
     const el = canvasContainerRef.current;
     if (!el) return;
+    const dims = sceneDimsRef.current;
     isFittedRef.current = false;
     const cur = viewRef.current;
     setView(
@@ -1576,8 +1787,9 @@ export function BreadboardView({
         cursorY: el.clientHeight / 2,
         viewportW: el.clientWidth,
         viewportH: el.clientHeight,
-        boardW: SCENE_W,
-        boardH: SCENE_H,
+        boardW: dims.w,
+        boardH: dims.h,
+        minZoom: dims.minZoom,
       })
     );
   }, []);
@@ -1589,12 +1801,15 @@ export function BreadboardView({
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width < 40 || rect.height < 40) return;
+      const dims = sceneDimsRef.current;
       if (!hasInitialFitRef.current) {
         hasInitialFitRef.current = true;
         isFittedRef.current = true;
         prevViewportRef.current = { w: rect.width, h: rect.height };
         setViewportSize({ w: rect.width, h: rect.height });
-        setView(computeFitView(rect.width, rect.height, SCENE_W, SCENE_H, FIT_PADDING));
+        setView(
+          computeFitView(rect.width, rect.height, dims.w, dims.h, FIT_PADDING, dims.minZoom)
+        );
         return;
       }
       const prev = prevViewportRef.current;
@@ -1618,9 +1833,10 @@ export function BreadboardView({
           prevViewportH: prevH,
           nextViewportW: rect.width,
           nextViewportH: rect.height,
-          boardW: SCENE_W,
-          boardH: SCENE_H,
+          boardW: dims.w,
+          boardH: dims.h,
           padding: FIT_PADDING,
+          minZoom: dims.minZoom,
         });
         return { zoom: next.zoom, pan: next.pan };
       });
@@ -1641,6 +1857,7 @@ export function BreadboardView({
       e.preventDefault();
       isFittedRef.current = false;
       const cur = viewRef.current;
+      const dims = sceneDimsRef.current;
 
       if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
         const horiz = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
@@ -1653,8 +1870,8 @@ export function BreadboardView({
             cur.zoom,
             el.clientWidth,
             el.clientHeight,
-            SCENE_W,
-            SCENE_H
+            dims.w,
+            dims.h
           ),
         });
         return;
@@ -1670,8 +1887,8 @@ export function BreadboardView({
             cur.zoom,
             el.clientWidth,
             el.clientHeight,
-            SCENE_W,
-            SCENE_H
+            dims.w,
+            dims.h
           ),
         });
         return;
@@ -1690,8 +1907,9 @@ export function BreadboardView({
           cursorY,
           viewportW: el.clientWidth,
           viewportH: el.clientHeight,
-          boardW: SCENE_W,
-          boardH: SCENE_H,
+          boardW: dims.w,
+          boardH: dims.h,
+          minZoom: dims.minZoom,
         })
       );
     };
@@ -1702,6 +1920,14 @@ export function BreadboardView({
   // Keyboard shortcuts: F full screen, V/W/M/H tools, Space pan, Arrow keys 4-way pan, Esc exit/cancel, Delete, Ctrl+Z/Y
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isAssistantPanelTarget(e.target)) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setRightOpen(false);
+        }
+        return;
+      }
       if (isTextInputTarget(e.target)) {
         return;
       }
@@ -1727,6 +1953,7 @@ export function BreadboardView({
         const dx = e.key === 'ArrowLeft' ? step : e.key === 'ArrowRight' ? -step : 0;
         const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0;
         const cur = viewRef.current;
+        const dims = sceneDimsRef.current;
         setView({
           zoom: cur.zoom,
           pan: panBy(
@@ -1736,8 +1963,8 @@ export function BreadboardView({
             cur.zoom,
             el.clientWidth,
             el.clientHeight,
-            SCENE_W,
-            SCENE_H
+            dims.w,
+            dims.h
           ),
         });
       } else if (e.key === 'Escape') {
@@ -1791,8 +2018,8 @@ export function BreadboardView({
   const clientToSceneCoords = (clientX: number, clientY: number) => {
     if (!svgRef.current) return null;
     const rect = svgRef.current.getBoundingClientRect();
-    const x = ((clientX - rect.left) / rect.width) * SCENE_W;
-    const y = ((clientY - rect.top) / rect.height) * SCENE_H;
+    const x = ((clientX - rect.left) / rect.width) * activeSceneW;
+    const y = ((clientY - rect.top) / rect.height) * activeSceneH;
     return { x, y };
   };
 
@@ -1805,8 +2032,8 @@ export function BreadboardView({
     const img = new window.Image();
     img.onload = () => {
       const canvas = document.createElement('canvas');
-      canvas.width = SCENE_W * 1.5;
-      canvas.height = SCENE_H * 1.5;
+      canvas.width = activeSceneW * 1.5;
+      canvas.height = activeSceneH * 1.5;
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#0B0F1A';
@@ -1827,7 +2054,7 @@ export function BreadboardView({
     const blob = new Blob(
       [
         JSON.stringify(
-          { name, powerOn, railPowerEnabled, trainerState, components, wires },
+          { version: 2, name, kit, powerOn, railPowerEnabled, trainerState, components, wires },
           null,
           2
         ),
@@ -1846,8 +2073,8 @@ export function BreadboardView({
   const selectedIC = selectedComp?.icId ? getICById(selectedComp.icId) : undefined;
   const selectedWire = wires.find((w) => w.id === selectedWireId);
   const hoverNetName = hoverHole ? simResult.holeNets[hoverHole] ?? null : null;
-  const hoverNetHoles = useMemo<Set<HoleId>>(() => {
-    if (!hoverNetName) return new Set();
+  const hoverNetHoles = useMemo<ReadonlySet<HoleId>>(() => {
+    if (!hoverNetName) return EMPTY_HOLE_SET;
     return new Set(simResult.netHoles[hoverNetName] ?? []);
   }, [hoverNetName, simResult.netHoles]);
 
@@ -1865,19 +2092,31 @@ export function BreadboardView({
   }, [wireStartHole, draggingWireEnd, hoverHole, wires, getWireTargetError]);
 
   const snapRadiusScene = useMemo(
-    () => 14 / Math.max(MIN_ZOOM, view.zoom),
-    [view.zoom]
+    () => 14 / Math.max(activeMinZoom, view.zoom),
+    [activeMinZoom, view.zoom]
   );
 
   const placementPreview = useMemo(() => {
-    if (!pendingPlacement || !hoverHole || !hoverHole.startsWith('T:')) return null;
-    const [, cStr] = hoverHole.split(':');
-    const col = Number(cStr);
-    const check = validateICPlacement(col, pendingPlacement.icId);
+    if (!pendingPlacement || !hoverHole) return null;
+    const parsed = parseHoleId(hoverHole);
+    if (!parsed || parsed.kind !== 'TERMINAL') return null;
+    const check = validateICPlacement(
+      parsed.col,
+      pendingPlacement.icId,
+      undefined,
+      hoverHole,
+      parsed.boardId
+    );
     return { ...check, icId: pendingPlacement.icId };
   }, [pendingPlacement, hoverHole, validateICPlacement]);
 
   const toolHint = useMemo(() => {
+    if (wireNotice && wireNotice.includes('Self-Test')) {
+      return {
+        tone: 'error' as const,
+        text: wireNotice,
+      };
+    }
     if (pendingPlacement) {
       return {
         tone: placementPreview && !placementPreview.valid ? ('error' as const) : ('info' as const),
@@ -1950,7 +2189,10 @@ export function BreadboardView({
 
   // IC-only library filter
   const normalizedQuery = searchTerm.trim().toLowerCase();
-  const filteredICs = filterICCatalog(searchTerm, seriesFilter);
+  const filteredICs =
+    kit === 'extended'
+      ? filterExtendedICCatalog(searchTerm, seriesFilter, compArchCategoryFilter)
+      : filterICCatalog(searchTerm, seriesFilter);
 
   // Intelligent connection checklist for selected IC
   const icChecklist = useMemo(() => {
@@ -2026,9 +2268,10 @@ export function BreadboardView({
   }, [selectedComp, selectedIC, simResult, wires]);
 
   const { labelFontSize, wireStrokeWidth, wireOutlineWidth, wireHitWidth } = useMemo(
-    () => getZoomAdaptiveMetrics(view.zoom),
-    [view.zoom]
+    () => getZoomAdaptiveMetrics(view.zoom, activeMinZoom),
+    [view.zoom, activeMinZoom]
   );
+  const isLowDetail = view.zoom < 0.42;
 
   const scrollMetrics = useMemo(
     () =>
@@ -2037,10 +2280,10 @@ export function BreadboardView({
         view.zoom,
         viewportSize.w,
         viewportSize.h,
-        SCENE_W,
-        SCENE_H
+        activeSceneW,
+        activeSceneH
       ),
-    [view.pan, view.zoom, viewportSize.w, viewportSize.h]
+    [view.pan, view.zoom, viewportSize.w, viewportSize.h, activeSceneW, activeSceneH]
   );
 
   const isPanCursor = spacePressed || tool === 'hand';
@@ -2091,10 +2334,24 @@ export function BreadboardView({
             className="px-2.5 py-1.5 rounded-lg text-sm font-semibold bg-slate-50 dark:bg-[#080B12] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white w-44 sm:w-52 truncate"
           />
 
+          <label className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-semibold hidden sm:inline">Kit:</span>
+            <select
+              aria-label="Workspace Kit"
+              data-testid="kit-selector"
+              value={kit}
+              onChange={(e) => handleKitChange(e.target.value as KitType)}
+              className="px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-50 dark:bg-[#0D1220] border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 cursor-pointer"
+            >
+              <option value="standard">Standard</option>
+              <option value="extended">Computer Architecture</option>
+            </select>
+          </label>
+
           <button
             type="button"
             onClick={() => {
-              onSaveProject(name, components, wires, powerOn, trainerState);
+              onSaveProject(name, components, wires, powerOn, trainerState, kit);
               setSaveNotice(true);
               setTimeout(() => setSaveNotice(false), 1800);
             }}
@@ -2115,7 +2372,8 @@ export function BreadboardView({
                 commitState(
                   preset.components,
                   preset.wires,
-                  preset.trainerState ?? createDefaultTrainerState()
+                  preset.trainerState ?? createDefaultTrainerState(),
+                  preset.kit ?? 'standard'
                 );
                 setName(preset.name);
                 setSelectedCompId(preset.components[0]?.id ?? null);
@@ -2221,8 +2479,9 @@ export function BreadboardView({
 
           <button
             type="button"
+            data-testid="self-test-btn"
             onClick={runSelfTest}
-            title="Verify 74LS08 AND gate + latch & flip-flop self-tests"
+            title="Run headless self-test across active kit boards (does not modify your circuit)"
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-violet-500/40 bg-violet-500/10 text-violet-600 dark:text-violet-300 hover:border-violet-400 cursor-pointer whitespace-nowrap"
           >
             <FlaskConical className="w-3.5 h-3.5" />
@@ -2246,7 +2505,7 @@ export function BreadboardView({
                   setSimMemory(undefined);
                   setWaveformSamples([]);
                   lastSampleSigRef.current = '';
-                  commitState([], [], createDefaultTrainerState());
+                  commitState([], [], createDefaultTrainerState(), kit);
                   setSelectedCompId(null);
                   setSelectedWireId(null);
                   setConfirmClear(false);
@@ -2270,8 +2529,8 @@ export function BreadboardView({
           <button
             type="button"
             onClick={() => zoomByCenter(1 / 1.2)}
-            disabled={view.zoom <= MIN_ZOOM + 0.001}
-            title="Zoom Out (Min 25%)"
+            disabled={view.zoom <= activeMinZoom + 0.001}
+            title={`Zoom Out (Min ${Math.round(activeMinZoom * 100)}%)`}
             className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
           >
             <ZoomOut className="w-3.5 h-3.5" />
@@ -2294,11 +2553,30 @@ export function BreadboardView({
           <button
             type="button"
             onClick={fitToScreen}
-            title="Fit Entire Trainer Panel to Canvas"
+            title="Fit Entire Scene to Canvas"
             className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:border-cyan-500 cursor-pointer whitespace-nowrap"
           >
             Fit
           </button>
+          {kit === 'extended' && (
+            <select
+              aria-label="Go to module"
+              data-testid="goto-module-selector"
+              value=""
+              onChange={(e) => {
+                const modId = e.target.value as BoardId;
+                if (modId) focusOnModule(modId);
+              }}
+              className="px-2 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1220] text-slate-700 dark:text-slate-200 hover:border-cyan-500 cursor-pointer"
+            >
+              <option value="" disabled>
+                Go to...
+              </option>
+              <option value="core">Trainer</option>
+              <option value="bb2">Breadboard 2</option>
+              <option value="bb3">Breadboard 3</option>
+            </select>
+          )}
 
           <button
             type="button"
@@ -2348,6 +2626,29 @@ export function BreadboardView({
 
           <button
             type="button"
+            data-testid="assistant-toolbar-btn"
+            onClick={() => {
+              if (rightOpen && rightTab === 'assistant') {
+                setRightOpen(false);
+              } else {
+                setRightTab('assistant');
+                setRightOpen(true);
+              }
+            }}
+            title="LogicLab Assistant"
+            aria-label="LogicLab Assistant"
+            aria-pressed={rightOpen && rightTab === 'assistant'}
+            className={`p-2 rounded-lg border cursor-pointer ${
+              rightOpen && rightTab === 'assistant'
+                ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-600 dark:text-[#00D9FF]'
+                : 'border-slate-200 dark:border-slate-700 hover:border-cyan-500 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Bot className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setRightOpen((o) => !o)}
             title={rightOpen ? 'Collapse Inspector' : 'Expand Inspector'}
             className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-cyan-500 text-slate-600 dark:text-slate-300 cursor-pointer"
@@ -2380,7 +2681,7 @@ export function BreadboardView({
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                ICs ({IC_LIBRARY.length})
+                ICs ({kit === 'extended' ? COMPUTER_ARCH_IC_LIBRARY.length : IC_LIBRARY.length})
               </button>
               <button
                 type="button"
@@ -2549,19 +2850,43 @@ export function BreadboardView({
                   </button>
                 ))}
               </div>
+
+              {kit === 'extended' && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {COMPUTER_ARCH_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCompArchCategoryFilter(cat)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
+                        compArchCategoryFilter === cat
+                          ? 'border-cyan-500 bg-cyan-500/15 text-cyan-700 dark:text-[#00D9FF] font-semibold'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {cat === 'ALL'
+                        ? 'All Categories'
+                        : cat === 'Supporting Logic ICs'
+                          ? 'Supporting'
+                          : cat}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  TTL &amp; CMOS ICs ({filteredICs.length})
+                  {kit === 'extended' ? 'Comp Arch + Logic ICs' : 'TTL & CMOS ICs'} ({filteredICs.length})
                 </span>
-                {(searchTerm || seriesFilter !== 'ALL') && (
+                {(searchTerm || seriesFilter !== 'ALL' || (kit === 'extended' && compArchCategoryFilter !== 'ALL')) && (
                   <button
                     type="button"
                     onClick={() => {
                       setSearchTerm('');
                       setSeriesFilter('ALL');
+                      setCompArchCategoryFilter('ALL');
                     }}
                     className="text-[11px] text-cyan-600 dark:text-[#00D9FF] hover:underline cursor-pointer"
                   >
@@ -2807,8 +3132,8 @@ export function BreadboardView({
                   cur.zoom,
                   e.currentTarget.clientWidth,
                   e.currentTarget.clientHeight,
-                  SCENE_W,
-                  SCENE_H
+                  activeSceneW,
+                  activeSceneH
                 );
                 setView({ zoom: cur.zoom, pan: nextPan });
                 return;
@@ -2847,8 +3172,9 @@ export function BreadboardView({
                     nextMidY,
                     viewportW: e.currentTarget.clientWidth,
                     viewportH: e.currentTarget.clientHeight,
-                    boardW: SCENE_W,
-                    boardH: SCENE_H,
+                    boardW: activeSceneW,
+                    boardH: activeSceneH,
+                    minZoom: activeMinZoom,
                   })
                 );
                 pinchPrevRef.current = { dist: nextDist, midX: nextMidX, midY: nextMidY };
@@ -2872,8 +3198,8 @@ export function BreadboardView({
                   cur.zoom,
                   e.currentTarget.clientWidth,
                   e.currentTarget.clientHeight,
-                  SCENE_W,
-                  SCENE_H
+                  activeSceneW,
+                  activeSceneH
                 );
                 setView({ zoom: cur.zoom, pan: nextPan });
                 return;
@@ -2888,20 +3214,31 @@ export function BreadboardView({
                   compDragRef.current.moved = true;
                   const pt = clientToSceneCoords(e.clientX, e.clientY);
                   const snapped = pt
-                    ? findClosestEndpoint(pt.x, pt.y, snapRadiusScene * 1.6)
+                    ? findClosestEndpoint(pt.x, pt.y, snapRadiusScene * 1.6, kit)
                     : null;
-                  if (snapped && snapped.startsWith('T:')) {
-                    const [, cStr] = snapped.split(':');
-                    const targetCol = Number(cStr);
+                  const parsed = snapped ? parseHoleId(snapped) : null;
+                  if (parsed && parsed.kind === 'TERMINAL') {
                     const dragInfo = compDragRef.current;
                     const moving = components.find((c) => c.id === dragInfo.compId);
                     if (moving) {
-                      const check = validateICPlacement(targetCol, moving.icId, moving.id);
+                      const check = validateICPlacement(
+                        parsed.col,
+                        moving.icId,
+                        moving.id,
+                        undefined,
+                        parsed.boardId
+                      );
                       if (check.valid) {
                         setComponents((prev) =>
                           prev.map((c) =>
                             c.id === dragInfo.compId
-                              ? { ...c, col: check.snappedCol, row: 'E' }
+                              ? {
+                                  ...c,
+                                  boardId:
+                                    parsed.boardId === 'core' ? undefined : parsed.boardId,
+                                  col: check.snappedCol,
+                                  row: 'E',
+                                }
                               : c
                           )
                         );
@@ -2940,12 +3277,18 @@ export function BreadboardView({
                 if (dragInfo.moved) {
                   const restored = components.map((c) =>
                     c.id === dragInfo.compId
-                      ? { ...c, col: dragInfo.origCol, row: dragInfo.origRow }
+                      ? {
+                          ...c,
+                          boardId:
+                            dragInfo.origBoardId === 'core' ? undefined : dragInfo.origBoardId,
+                          col: dragInfo.origCol,
+                          row: dragInfo.origRow,
+                        }
                       : c
                   );
                   setHistory((h) => [
                     ...h.slice(-30),
-                    { components: restored, wires, trainerState },
+                    { components: restored, wires, trainerState, kit },
                   ]);
                   setFuture([]);
                 }
@@ -2975,7 +3318,7 @@ export function BreadboardView({
               const pt = clientToSceneCoords(e.clientX, e.clientY);
               if (pt) {
                 setCursorBoardPos(pt);
-                const snapped = findClosestEndpoint(pt.x, pt.y, snapRadiusScene);
+                const snapped = findClosestEndpoint(pt.x, pt.y, snapRadiusScene, kit);
                 if (snapped) setHoverHole(snapped);
               }
             }}
@@ -2992,7 +3335,7 @@ export function BreadboardView({
                 if (parsed.kind !== 'IC' || !parsed.icId) return;
                 const pt = clientToSceneCoords(e.clientX, e.clientY);
                 const hole = pt
-                  ? findClosestEndpoint(pt.x, pt.y, snapRadiusScene * 2)
+                  ? findClosestEndpoint(pt.x, pt.y, snapRadiusScene * 2, kit)
                   : hoverHole;
                 if (hole) placeICAtHole({ icId: parsed.icId, label: parsed.label }, hole);
               } catch {
@@ -3060,44 +3403,6 @@ export function BreadboardView({
               </div>
             )}
 
-            {/* Self-Test Verification Overlay */}
-            {selfTestResults && (
-              <div className="absolute top-12 left-3 z-30 w-80 rounded-xl border border-violet-500/40 bg-slate-950/95 backdrop-blur-md p-3 text-xs text-slate-100 shadow-xl space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold flex items-center gap-1.5">
-                    <FlaskConical className="w-3.5 h-3.5 text-violet-400" />
-                    Trainer Self-Test:{' '}
-                    <span className={selfTestResults.allPass ? 'text-[#00E5A0]' : 'text-[#FF5277]'}>
-                      {selfTestResults.allPass
-                        ? `ALL PASSED (${selfTestResults.steps.length}/${selfTestResults.steps.length})`
-                        : 'FAILED'}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelfTestResults(null)}
-                    className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
-                    aria-label="Close self-test results"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="space-y-1 font-mono max-h-56 overflow-y-auto">
-                  {selfTestResults.steps.map((s, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900/90 border border-slate-800"
-                    >
-                      <span className="truncate">{s.label}</span>
-                      <span className={`shrink-0 ${s.pass ? 'text-[#00E5A0] font-bold' : 'text-[#FF5277] font-bold'}`}>
-                        {s.pass ? 'PASS' : 'FAIL'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
             {/* Dismissible Tutorial & Keyboard Shortcuts Overlay */}
             {showGuide && (
               <div className="absolute bottom-8 right-8 z-30 max-w-md rounded-xl border border-cyan-500/40 bg-slate-950/92 backdrop-blur-md p-3 text-xs text-slate-100 shadow-xl space-y-2">
@@ -3140,23 +3445,23 @@ export function BreadboardView({
             {/* UNIFIED TRANSFORMED TRAINER + BREADBOARD SVG SCENE */}
             <div
               style={{
-                width: SCENE_W,
-                height: SCENE_H,
+                width: activeSceneW,
+                height: activeSceneH,
                 transformOrigin: '0 0',
                 transform: `translate(${view.pan.x}px, ${view.pan.y}px) scale(${view.zoom})`,
               }}
             >
               <svg
                 ref={svgRef}
-                viewBox={`0 0 ${SCENE_W} ${SCENE_H}`}
-                width={SCENE_W}
-                height={SCENE_H}
+                viewBox={`0 0 ${activeSceneW} ${activeSceneH}`}
+                width={activeSceneW}
+                height={activeSceneH}
                 onPointerMove={(e) => {
                   if (panDragRef.current || scrollDragRef.current || knobDragRef.current || pointersRef.current.size > 1) return;
                   const pt = clientToSceneCoords(e.clientX, e.clientY);
                   if (!pt) return;
                   setCursorBoardPos(pt);
-                  const closest = findClosestEndpoint(pt.x, pt.y, snapRadiusScene);
+                  const closest = findClosestEndpoint(pt.x, pt.y, snapRadiusScene, kit);
                   if (closest !== hoverHole) setHoverHole(closest);
                 }}
                 onPointerLeave={() => {
@@ -3894,7 +4199,7 @@ export function BreadboardView({
                   />
 
                   {/* Column Labels */}
-                  {[1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 63].map((col) => {
+                  {(isLowDetail ? CORE_MAJOR_COLS : CORE_ALL_COLS).map((col) => {
                     const x = BB_OFFSET_X + LEFT_PAD + (col - 1) * COL_PITCH;
                     return (
                       <g key={col}>
@@ -3905,7 +4210,7 @@ export function BreadboardView({
                   })}
 
                   {/* Row Letters A-E & F-J */}
-                  {[...TOP_ROWS, ...BOT_ROWS].map((row) => (
+                  {!isLowDetail && [...TOP_ROWS, ...BOT_ROWS].map((row) => (
                     <g key={row}>
                       <text x={BB_OFFSET_X + 34} y={BB_OFFSET_Y + TOP_ROW_Y[row] + 4.5} textAnchor="middle" fill="#334155" fontSize={labelFontSize * 0.9} fontWeight="800" fontFamily="monospace">{row}</text>
                       <text x={BB_OFFSET_X + BOARD_W - 26} y={BB_OFFSET_Y + TOP_ROW_Y[row] + 4.5} textAnchor="middle" fill="#334155" fontSize={labelFontSize * 0.9} fontWeight="800" fontFamily="monospace">{row}</text>
@@ -3922,7 +4227,7 @@ export function BreadboardView({
                   />
 
                   {/* IC Placement Ghost Preview */}
-                  {pendingPlacement && placementPreview && (() => {
+                  {pendingPlacement && placementPreview && (placementPreview.boardId ?? 'core') === 'core' && (() => {
                     const ic = getICById(pendingPlacement.icId);
                     const half = ic ? ic.pinCount / 2 : 7;
                     const x0 = BB_OFFSET_X + LEFT_PAD + (placementPreview.snappedCol - 1) * COL_PITCH - 9;
@@ -3948,7 +4253,7 @@ export function BreadboardView({
 
                   {/* Breadboard DIP ICs */}
                   {components.map((comp) => {
-                    if (comp.kind !== 'IC') return null;
+                    if (comp.kind !== 'IC' || (comp.boardId ?? 'core') !== 'core') return null;
                     const ic = getICById(comp.icId);
                     const isSelected = selectedCompId === comp.id;
                     const placements = getComponentPinPlacements(comp);
@@ -3975,6 +4280,7 @@ export function BreadboardView({
                             moved: false,
                             origCol: comp.col,
                             origRow: comp.row,
+                            origBoardId: comp.boardId ?? 'core',
                           };
                         }}
                         onClick={(e) => {
@@ -4409,6 +4715,30 @@ export function BreadboardView({
                   })}
                 </g>
 
+                <ExpansionModulesLayer
+                  kit={kit}
+                  holeStates={simResult.holeStates}
+                  hoverHole={hoverHole}
+                  hoverNetHoles={hoverNetHoles}
+                  wireStartHole={wireStartHole}
+                  onHoleSelect={handleHoleClick}
+                  onHoverChange={setHoverHole}
+                  onPinTooltip={setHoverPinTooltip}
+                  components={components}
+                  poweredICs={simResult.poweredICs}
+                  pinStates={simResult.pinStates}
+                  powerOn={powerOn}
+                  selectedCompId={selectedCompId}
+                  tool={tool}
+                  spacePressed={spacePressed}
+                  wasPanningRef={wasPanningRef}
+                  onSelectComp={handleSelectComp}
+                  onStartDragComp={handleStartDragComp}
+                  pendingPlacement={pendingPlacement}
+                  placementPreview={placementPreview}
+                  isLowDetail={isLowDetail}
+                />
+
                 {/* ===================================================== */}
                 {/* JUMPER WIRES (ABOVE PANEL & BREADBOARD, BELOW GLOW)   */}
                 {/* ===================================================== */}
@@ -4620,8 +4950,8 @@ export function BreadboardView({
                 e.stopPropagation();
                 isFittedRef.current = false;
                 const rect = e.currentTarget.getBoundingClientRect();
-                const sceneX = ((e.clientX - rect.left) / rect.width) * SCENE_W;
-                const sceneY = ((e.clientY - rect.top) / rect.height) * SCENE_H;
+                const sceneX = ((e.clientX - rect.left) / rect.width) * activeSceneW;
+                const sceneY = ((e.clientY - rect.top) / rect.height) * activeSceneH;
                 const el = canvasContainerRef.current;
                 if (!el) return;
                 const cur = viewRef.current;
@@ -4633,17 +4963,25 @@ export function BreadboardView({
                   cur.zoom,
                   el.clientWidth,
                   el.clientHeight,
-                  SCENE_W,
-                  SCENE_H
+                  activeSceneW,
+                  activeSceneH
                 );
                 setView({ zoom: cur.zoom, pan: nextPan });
               }}
-              title="Click to jump anywhere on the Trainer Panel"
+              title="Click to jump anywhere on the Workspace"
               className="hidden sm:block absolute bottom-6 right-6 z-20 w-32 h-14 rounded-md border border-blue-400/50 bg-[#081022]/90 overflow-hidden cursor-pointer shadow-lg"
             >
-              <svg viewBox={`0 0 ${SCENE_W} ${SCENE_H}`} className="w-full h-full">
+              <svg viewBox={`0 0 ${activeSceneW} ${activeSceneH}`} className="w-full h-full">
                 <rect x="16" y="16" width={SCENE_W - 32} height={SCENE_H - 32} fill="#111C33" stroke="#3B82F6" strokeWidth="18" />
                 <rect x={BB_OFFSET_X} y={BB_OFFSET_Y} width={BOARD_W} height={BOARD_H} fill="#E2E8F0" fillOpacity="0.45" />
+                {kit === 'extended' && (
+                  <>
+                    <rect x={1900} y={0} width={1600} height={440} fill="#111C33" stroke="#3B82F6" strokeWidth="18" />
+                    <rect x={1924} y={40} width={BOARD_W} height={BOARD_H} fill="#E2E8F0" fillOpacity="0.45" />
+                    <rect x={0} y={860} width={1600} height={440} fill="#111C33" stroke="#3B82F6" strokeWidth="18" />
+                    <rect x={24} y={900} width={BOARD_W} height={BOARD_H} fill="#E2E8F0" fillOpacity="0.45" />
+                  </>
+                )}
                 <rect
                   x={-view.pan.x / view.zoom}
                   y={-view.pan.y / view.zoom}
@@ -4714,22 +5052,26 @@ export function BreadboardView({
           />
         </div>
 
-        {/* RIGHT SIDEBAR: INSPECTOR & EXPERIMENT LAB */}
+        {/* RIGHT SIDEBAR: INSPECTOR, EXPERIMENT LAB & ASSISTANT */}
         {rightOpen && (
           <div
             data-testid="right-sidebar"
             className={
               isFullscreen
-                ? 'absolute top-0 bottom-0 right-0 z-30 w-72 xl:w-80 h-full space-y-3 overflow-y-auto bg-slate-50/95 dark:bg-[#080B12]/95 backdrop-blur-md rounded-xl p-1 shadow-2xl'
-                : 'w-72 xl:w-80 shrink-0 h-full space-y-3 overflow-y-auto'
+                ? `absolute top-0 bottom-0 right-0 z-30 w-72 xl:w-80 h-full bg-slate-50/95 dark:bg-[#080B12]/95 backdrop-blur-md rounded-xl p-1 shadow-2xl ${
+                    rightTab === 'assistant' ? 'flex flex-col gap-2.5 overflow-hidden' : 'space-y-3 overflow-y-auto'
+                  }`
+                : `w-72 xl:w-80 shrink-0 h-full ${
+                    rightTab === 'assistant' ? 'flex flex-col gap-2.5 overflow-hidden' : 'space-y-3 overflow-y-auto'
+                  }`
             }
           >
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shrink-0">
               <button
                 type="button"
                 data-testid="right-tab-inspector"
                 onClick={() => setRightTab('inspector')}
-                className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                className={`py-1.5 px-1 rounded-lg text-[11px] font-semibold cursor-pointer truncate ${
                   rightTab === 'inspector'
                     ? 'bg-slate-100 dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF]'
                     : 'text-slate-500 dark:text-slate-400'
@@ -4740,8 +5082,11 @@ export function BreadboardView({
               <button
                 type="button"
                 data-testid="right-tab-experiment"
-                onClick={() => setRightTab('experiment')}
-                className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                onClick={() => {
+                  setRightTab('experiment');
+                  setInExperimentSession(true);
+                }}
+                className={`py-1.5 px-1 rounded-lg text-[11px] font-semibold cursor-pointer truncate ${
                   rightTab === 'experiment'
                     ? 'bg-slate-100 dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF]'
                     : 'text-slate-500 dark:text-slate-400'
@@ -4749,9 +5094,28 @@ export function BreadboardView({
               >
                 Experiment Lab
               </button>
+              <button
+                type="button"
+                data-testid="right-tab-assistant"
+                onClick={() => setRightTab('assistant')}
+                className={`py-1.5 px-1 rounded-lg text-[11px] font-semibold cursor-pointer truncate ${
+                  rightTab === 'assistant'
+                    ? 'bg-slate-100 dark:bg-[#172033] text-cyan-700 dark:text-[#00D9FF]'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                Assistant
+              </button>
             </div>
 
-            {rightTab === 'experiment' ? (
+            {rightTab === 'assistant' ? (
+              <div className="flex-1 min-h-0 flex flex-col">
+                <AssistantPanel
+                  getCircuitContext={getAssistantCircuitContext}
+                  onClose={() => setRightOpen(false)}
+                />
+              </div>
+            ) : rightTab === 'experiment' ? (
               <ExperimentLabPanel
                 group={activeExperimentGroup}
                 activeExperiment={activeExperiment}
@@ -4803,6 +5167,108 @@ export function BreadboardView({
               />
             ) : (
             <>
+            {selfTestResults && (
+              <div
+                data-testid="self-test-panel"
+                className="rounded-xl border border-violet-500/40 bg-white dark:bg-[#111827] p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <FlaskConical className="w-4 h-4 text-violet-500 dark:text-violet-400 shrink-0" />
+                      <span>Self-Test Results</span>
+                    </h2>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {selfTestResults.kit === 'extended'
+                        ? 'Computer Architecture Kit · Isolated Engine Check'
+                        : 'Standard Kit · Isolated Engine Check'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded ${
+                        selfTestResults.allPass
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-[#00E5A0]'
+                          : 'bg-rose-500/15 text-rose-600 dark:text-[#FF5277]'
+                      }`}
+                    >
+                      {selfTestResults.allPass
+                        ? `PASS ${selfTestResults.passedCount}/${selfTestResults.totalCount}`
+                        : `FAIL ${selfTestResults.passedCount}/${selfTestResults.totalCount}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelfTestResults(null)}
+                      className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+                      aria-label="Close self-test results"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
+                  {selfTestResults.boards.map((board) => (
+                    <div
+                      key={board.boardId}
+                      data-testid={`self-test-board-${board.boardId}`}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D1220] p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {board.boardName}
+                        </span>
+                        <span
+                          className={`shrink-0 font-mono font-bold ${
+                            board.allPass
+                              ? 'text-emerald-600 dark:text-[#00E5A0]'
+                              : 'text-rose-600 dark:text-[#FF5277]'
+                          }`}
+                        >
+                          {board.allPass ? 'PASS' : 'FAIL'} ({board.passedCount}/{board.totalCount})
+                        </span>
+                      </div>
+                      <div className="space-y-1 font-mono text-[11px]">
+                        {board.steps.map((s) => (
+                          <div
+                            key={s.id}
+                            className="px-2 py-1 rounded bg-white dark:bg-[#111827] border border-slate-200/80 dark:border-slate-800 space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-slate-700 dark:text-slate-300" title={s.label}>
+                                {s.label}
+                              </span>
+                              <span
+                                className={`shrink-0 font-bold ${
+                                  s.pass
+                                    ? 'text-emerald-600 dark:text-[#00E5A0]'
+                                    : 'text-rose-600 dark:text-[#FF5277]'
+                                }`}
+                              >
+                                {s.pass ? 'PASS' : `FAIL (${s.actual})`}
+                              </span>
+                            </div>
+                            {!s.pass && (s.badConnections?.length || s.suggestedFix) && (
+                              <div className="text-[10px] font-sans text-rose-500 dark:text-rose-400 leading-snug">
+                                {s.badConnections && s.badConnections.length > 0 && (
+                                  <div>Fault: {s.badConnections.join('; ')}</div>
+                                )}
+                                {s.suggestedFix && (
+                                  <div className="text-amber-600 dark:text-[#FFB84D]">
+                                    Fix: {s.suggestedFix}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -4918,10 +5384,15 @@ export function BreadboardView({
                 <div className="space-y-3">
                   <div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {selectedComp.label}
+                      {formatComponentDisplayName(selectedComp)}
                     </div>
                     <div className="text-xs font-mono text-slate-500">
-                      Breadboard Col {selectedComp.col} (Rows E–F)
+                      {(selectedComp.boardId ?? 'core') === 'bb2'
+                        ? 'Breadboard 2 · '
+                        : (selectedComp.boardId ?? 'core') === 'bb3'
+                          ? 'Breadboard 3 · '
+                          : 'Breadboard '}
+                      Col {selectedComp.col} (Rows E–F)
                     </div>
                   </div>
 

@@ -1,4 +1,5 @@
 import {
+  BoardId,
   BreadboardComponent,
   BreadboardRow,
   BreadboardSimMemory,
@@ -6,13 +7,26 @@ import {
   BreadboardWire,
   HoleId,
   ICDefinition,
+  KitType,
   LogicState,
   PanelTerminalId,
+  PowerStripPolarity,
   RailId,
   SimulationDiagnostic,
   TrainerPanelState,
 } from '../types/electronics';
 import { getICById } from './icLibraryData';
+import { POWER_STRIP_HOLES, getHoleBoardId } from './sceneModules';
+import {
+  CompArchEvalMeta,
+  CompArchSimUnit,
+  ComputerArchSimUnitKind,
+  buildComputerArchICUnits,
+  evaluateComputerArchSimUnit,
+  findFloatingInputsForCompArchIC,
+  isComputerArchSimUnitKind,
+  isNonVolatileUnitKind,
+} from './computerArchSimulator';
 
 export const BREADBOARD_COLS = 63;
 export const RAIL_HOLES = 50;
@@ -37,6 +51,81 @@ export const ALL_PANEL_TERMINALS: PanelTerminalId[] = [
   'P:SEG_D',
   'P:SEG_DP',
 ];
+
+const ALL_ROWS: readonly BreadboardRow[] = [...TOP_ROWS, ...BOT_ROWS];
+const RAIL_LIST: readonly RailId[] = ['TOP_POS', 'TOP_NEG', 'BOT_POS', 'BOT_NEG'];
+
+interface BoardStripCache {
+  pwrVccStrip?: string;
+  pwrGndStrip?: string;
+  pwrVccHoles?: readonly HoleId[];
+  pwrGndHoles?: readonly HoleId[];
+  rails: readonly { rail: RailId; stripKey: string; holes: readonly HoleId[] }[];
+  cols: readonly {
+    col: number;
+    topStrip: string;
+    botStrip: string;
+    topHoles: readonly HoleId[];
+    botHoles: readonly HoleId[];
+  }[];
+}
+
+function buildBoardStripCache(boardId: BoardId): BoardStripCache {
+  const prefix = boardId === 'bb2' ? 'BB2:' : boardId === 'bb3' ? 'BB3:' : '';
+  const fmtRail = (rail: RailId, idx: number): HoleId =>
+    boardId === 'bb2'
+      ? `BB2-R:${rail}:${idx}`
+      : boardId === 'bb3'
+        ? `BB3-R:${rail}:${idx}`
+        : `R:${rail}:${idx}`;
+  const fmtTerm = (c: number, r: BreadboardRow): HoleId =>
+    boardId === 'bb2'
+      ? `BB2-T:${c}:${r}`
+      : boardId === 'bb3'
+        ? `BB3-T:${c}:${r}`
+        : `T:${c}:${r}`;
+
+  const rails = RAIL_LIST.map((rail) => ({
+    rail,
+    stripKey: `${prefix}RAIL:${rail}`,
+    holes: Array.from({ length: RAIL_HOLES }, (_, i) => fmtRail(rail, i + 1)),
+  }));
+
+  const cols = Array.from({ length: BREADBOARD_COLS }, (_, idx) => {
+    const col = idx + 1;
+    return {
+      col,
+      topStrip: `${prefix}STRIP_TOP:${col}`,
+      botStrip: `${prefix}STRIP_BOT:${col}`,
+      topHoles: TOP_ROWS.map((r) => fmtTerm(col, r)),
+      botHoles: BOT_ROWS.map((r) => fmtTerm(col, r)),
+    };
+  });
+
+  if (boardId === 'core') {
+    return { rails, cols };
+  }
+  return {
+    pwrVccStrip: `${prefix}PWR:VCC`,
+    pwrGndStrip: `${prefix}PWR:GND`,
+    pwrVccHoles: Array.from({ length: POWER_STRIP_HOLES }, (_, i) =>
+      boardId === 'bb2' ? (`BB2-PWR:VCC:${i + 1}` as HoleId) : (`BB3-PWR:VCC:${i + 1}` as HoleId)
+    ),
+    pwrGndHoles: Array.from({ length: POWER_STRIP_HOLES }, (_, i) =>
+      boardId === 'bb2' ? (`BB2-PWR:GND:${i + 1}` as HoleId) : (`BB3-PWR:GND:${i + 1}` as HoleId)
+    ),
+    rails,
+    cols,
+  };
+}
+
+const CORE_BOARD_CACHE = buildBoardStripCache('core');
+const BB2_BOARD_CACHE = buildBoardStripCache('bb2');
+const BB3_BOARD_CACHE = buildBoardStripCache('bb3');
+const PANEL_TERMINAL_STRIPS = ALL_PANEL_TERMINALS.map((term) => ({
+  term,
+  stripKey: `PANEL:${term}`,
+}));
 
 export function createDefaultTrainerState(): TrainerPanelState {
   return {
@@ -70,6 +159,112 @@ export function getPanelTerminalLabel(id: PanelTerminalId): string {
   return id;
 }
 
+export type ParsedHoleId =
+  | { boardId: 'core'; kind: 'PANEL'; terminalId: PanelTerminalId }
+  | { boardId: BoardId; kind: 'TERMINAL'; col: number; row: BreadboardRow }
+  | { boardId: BoardId; kind: 'RAIL'; railId: RailId; index: number }
+  | { boardId: 'bb2' | 'bb3'; kind: 'PWR'; polarity: PowerStripPolarity; index: number };
+
+export function parseHoleId(hole: string): ParsedHoleId | null {
+  if (hole.startsWith('P:')) {
+    return { boardId: 'core', kind: 'PANEL', terminalId: hole as PanelTerminalId };
+  }
+  if (hole.startsWith('BB2-PWR:') || hole.startsWith('BB3-PWR:')) {
+    const boardId: 'bb2' | 'bb3' = hole.startsWith('BB2-') ? 'bb2' : 'bb3';
+    const [, polarity, idxStr] = hole.split(':');
+    return {
+      boardId,
+      kind: 'PWR',
+      polarity: polarity === 'GND' ? 'GND' : 'VCC',
+      index: Number(idxStr),
+    };
+  }
+  if (hole.startsWith('BB2-R:') || hole.startsWith('BB3-R:') || hole.startsWith('R:')) {
+    const boardId: BoardId = hole.startsWith('BB2-')
+      ? 'bb2'
+      : hole.startsWith('BB3-')
+        ? 'bb3'
+        : 'core';
+    const [, railId, idxStr] = hole.split(':');
+    return { boardId, kind: 'RAIL', railId: railId as RailId, index: Number(idxStr) };
+  }
+  if (hole.startsWith('BB2-T:') || hole.startsWith('BB3-T:') || hole.startsWith('T:')) {
+    const boardId: BoardId = hole.startsWith('BB2-')
+      ? 'bb2'
+      : hole.startsWith('BB3-')
+        ? 'bb3'
+        : 'core';
+    const [, colStr, row] = hole.split(':');
+    return { boardId, kind: 'TERMINAL', col: Number(colStr), row: row as BreadboardRow };
+  }
+  return null;
+}
+
+export function makeTerminalHoleId(
+  boardId: BoardId,
+  col: number,
+  row: BreadboardRow
+): HoleId {
+  if (boardId === 'bb2') return `BB2-T:${col}:${row}`;
+  if (boardId === 'bb3') return `BB3-T:${col}:${row}`;
+  return `T:${col}:${row}`;
+}
+
+export function makeRailHoleId(
+  boardId: BoardId,
+  railId: RailId,
+  idx: number
+): HoleId {
+  if (boardId === 'bb2') return `BB2-R:${railId}:${idx}`;
+  if (boardId === 'bb3') return `BB3-R:${railId}:${idx}`;
+  return `R:${railId}:${idx}`;
+}
+
+export function makePowerStripHoleId(
+  boardId: 'bb2' | 'bb3',
+  polarity: PowerStripPolarity,
+  idx: number
+): HoleId {
+  return boardId === 'bb2'
+    ? `BB2-PWR:${polarity}:${idx}`
+    : `BB3-PWR:${polarity}:${idx}`;
+}
+
+export function formatReadableHoleName(hole: HoleId): string {
+  if (hole.startsWith('P:')) {
+    return getPanelTerminalLabel(hole as PanelTerminalId);
+  }
+  const parsed = parseHoleId(hole);
+  if (!parsed) return hole;
+  const boardPrefix =
+    parsed.boardId === 'bb2' ? 'BB2-' : parsed.boardId === 'bb3' ? 'BB3-' : '';
+  if (parsed.kind === 'PWR') {
+    const label = parsed.polarity === 'VCC' ? '+5V' : 'GND';
+    return `${parsed.boardId === 'bb2' ? 'BB2' : 'BB3'} ${label} #${parsed.index}`;
+  }
+  if (parsed.kind === 'RAIL') {
+    const labels: Record<RailId, string> = {
+      TOP_POS: 'TOP +5V',
+      TOP_NEG: 'TOP GND',
+      BOT_POS: 'BOT +5V',
+      BOT_NEG: 'BOT GND',
+    };
+    const bLabel =
+      parsed.boardId === 'bb2' ? 'BB2 ' : parsed.boardId === 'bb3' ? 'BB3 ' : '';
+    return `${bLabel}${labels[parsed.railId] ?? parsed.railId} #${parsed.index}`;
+  }
+  if (parsed.kind === 'TERMINAL') {
+    return `${boardPrefix}${parsed.row}${parsed.col}`;
+  }
+  return hole;
+}
+
+export function formatComponentDisplayName(comp: BreadboardComponent): string {
+  const boardId = comp.boardId ?? 'core';
+  if (boardId === 'core') return comp.label;
+  return `${boardId.toUpperCase()} ${comp.label}`;
+}
+
 /** Map rail hole index 1..50 to visual column alignment */
 export function getAllTerminalStripGroups(): string[] {
   const groups: string[] = [];
@@ -83,25 +278,36 @@ export function getAllTerminalStripGroups(): string[] {
 /**
  * Returns the electrical strip key for any breadboard HoleId or Trainer Panel terminal.
  * Holes with the same strip key are internally connected by copper clips.
+ * Standard Kit core IDs preserve exact legacy keys for backward compatibility.
  */
 export function getHoleStripKey(hole: HoleId): string {
   if (hole.startsWith('P:')) {
     return `PANEL:${hole}`;
   }
-  if (hole.startsWith('R:')) {
-    const [, railId] = hole.split(':');
-    return `RAIL:${railId}`;
+  const parsed = parseHoleId(hole);
+  if (!parsed) return hole;
+  const prefix =
+    parsed.boardId === 'bb2' ? 'BB2:' : parsed.boardId === 'bb3' ? 'BB3:' : '';
+  if (parsed.kind === 'PWR') {
+    return `${prefix}PWR:${parsed.polarity}`;
   }
-  const [, colStr, row] = hole.split(':');
-  const isTop = ['A', 'B', 'C', 'D', 'E'].includes(row);
-  return isTop ? `STRIP_TOP:${colStr}` : `STRIP_BOT:${colStr}`;
+  if (parsed.kind === 'RAIL') {
+    return `${prefix}RAIL:${parsed.railId}`;
+  }
+  if (parsed.kind === 'TERMINAL') {
+    const isTop = ['A', 'B', 'C', 'D', 'E'].includes(parsed.row);
+    return isTop
+      ? `${prefix}STRIP_TOP:${parsed.col}`
+      : `${prefix}STRIP_BOT:${parsed.col}`;
+  }
+  return hole;
 }
 
 export interface ComponentPinPlacement {
   pinNumber: number;
   pinName: string;
   holeId: HoleId;
-  direction: 'INPUT' | 'OUTPUT' | 'VCC' | 'GND' | 'CLOCK' | 'NC' | 'PASSIVE';
+  direction: 'INPUT' | 'OUTPUT' | 'BIDIR' | 'ANALOG' | 'VCC' | 'GND' | 'CLOCK' | 'NC' | 'PASSIVE';
 }
 
 /**
@@ -110,6 +316,8 @@ export interface ComponentPinPlacement {
 export function getComponentPinPlacements(
   comp: BreadboardComponent
 ): ComponentPinPlacement[] {
+  const boardId: BoardId = comp.boardId ?? 'core';
+
   if (comp.kind === 'IC') {
     const ic = getICById(comp.icId);
     if (!ic) return [];
@@ -130,7 +338,7 @@ export function getComponentPinPlacements(
       placements.push({
         pinNumber: pin.number,
         pinName: pin.name,
-        holeId: `T:${col}:${row}`,
+        holeId: makeTerminalHoleId(boardId, col, row),
         direction: pin.direction,
       });
     }
@@ -139,9 +347,9 @@ export function getComponentPinPlacements(
 
   const makeHole = (c: number, r: BreadboardRow | RailId): HoleId => {
     if (r === 'TOP_POS' || r === 'TOP_NEG' || r === 'BOT_POS' || r === 'BOT_NEG') {
-      return `R:${r}:${Math.max(1, Math.min(RAIL_HOLES, c))}`;
+      return makeRailHoleId(boardId, r, Math.max(1, Math.min(RAIL_HOLES, c)));
     }
-    return `T:${Math.max(1, Math.min(BREADBOARD_COLS, c))}:${r}`;
+    return makeTerminalHoleId(boardId, Math.max(1, Math.min(BREADBOARD_COLS, c)), r);
   };
 
   if (
@@ -296,6 +504,87 @@ export function getComponentPinPlacements(
   return [];
 }
 
+export interface ICPlacementValidation {
+  valid: boolean;
+  reason?: string;
+  snappedCol: number;
+  snappedRow: BreadboardRow;
+  boardId: BoardId;
+}
+
+/**
+ * Validate whether a DIP IC can be seated at `col` on `boardId` without straddling errors,
+ * out-of-bounds overhangs, or overlapping existing ICs on that board.
+ */
+export function validateICPlacement(
+  col: number,
+  icId: string | undefined,
+  components: BreadboardComponent[],
+  ignoreCompId?: string,
+  targetHole?: HoleId,
+  targetBoardId?: BoardId
+): ICPlacementValidation {
+  const ic = getICById(icId);
+  const half = ic ? ic.pinCount / 2 : 7;
+  const maxCol = BREADBOARD_COLS - half + 1;
+  const boardId: BoardId =
+    targetBoardId ?? (targetHole ? getHoleBoardId(targetHole) : 'core');
+
+  if (targetHole !== undefined) {
+    const parsed = parseHoleId(targetHole);
+    if (!parsed || parsed.kind !== 'TERMINAL') {
+      return {
+        valid: false,
+        reason: 'Place ICs across the center breadboard rows (E–F)',
+        snappedCol: Math.max(1, Math.min(maxCol, Math.round(col))),
+        snappedRow: 'E',
+        boardId,
+      };
+    }
+    if (parsed.row !== 'E' && parsed.row !== 'F') {
+      return {
+        valid: false,
+        reason: 'Click a center breadboard row (E–F) so the IC straddles the center trench.',
+        snappedCol: Math.max(1, Math.min(maxCol, Math.round(col))),
+        snappedRow: 'E',
+        boardId: parsed.boardId,
+      };
+    }
+  }
+
+  if (!Number.isInteger(col) || col < 1 || col > maxCol) {
+    return {
+      valid: false,
+      reason: `IC needs ${half} columns (place between columns 1 and ${maxCol}).`,
+      snappedCol: Math.max(1, Math.min(maxCol, Math.round(col))),
+      snappedRow: 'E',
+      boardId,
+    };
+  }
+
+  for (const existing of components) {
+    if (existing.id === ignoreCompId || existing.kind !== 'IC') continue;
+    if ((existing.boardId ?? 'core') !== boardId) continue;
+    const exIc = getICById(existing.icId);
+    const exHalf = exIc ? exIc.pinCount / 2 : 7;
+    const a1 = col;
+    const a2 = col + half - 1;
+    const b1 = existing.col;
+    const b2 = existing.col + exHalf - 1;
+    if (a1 <= b2 && a2 >= b1) {
+      return {
+        valid: false,
+        reason: `Cannot place here: overlaps ${formatComponentDisplayName(existing)} (Cols ${b1}–${b2}).`,
+        snappedCol: col,
+        snappedRow: 'E',
+        boardId,
+      };
+    }
+  }
+
+  return { valid: true, snappedCol: col, snappedRow: 'E', boardId };
+}
+
 class UnionFind {
   private parent: Map<string, string> = new Map();
 
@@ -373,7 +662,8 @@ type SimUnitKind =
   | '74151'
   | '74153_HALF'
   | '74157'
-  | '4017';
+  | '4017'
+  | ComputerArchSimUnitKind;
 
 interface SimUnit {
   unitId: string;
@@ -436,13 +726,12 @@ function buildICUnits(
   const id = icDef.id;
 
   // Standard 74xx Quad 2-input gates
-  if (id === '7400' || id === '7408' || id === '7432' || id === '7486' || id === '74266') {
+  if (id === '7400' || id === '7408' || id === '7432' || id === '7486') {
     const kindMap: Record<string, SimUnitKind> = {
       '7400': 'NAND2',
       '7408': 'AND2',
       '7432': 'OR2',
       '7486': 'XOR2',
-      '74266': 'XNOR2',
     };
     const pairs: [number, number, number][] = [
       [1, 2, 3],
@@ -452,6 +741,19 @@ function buildICUnits(
     ];
     return pairs.map(([a, b, y], i) =>
       mkUnit(`g${i + 1}`, kindMap[id], false, [a, b], [y], { a, b, y })
+    );
+  }
+
+  // 74LS266 Quad 2-input XNOR (TI SN74LS266 pinout: 4=2Y, 5=2A, 6=2B, 8=3A, 9=3B, 10=3Y)
+  if (id === '74266') {
+    const pairs: [number, number, number][] = [
+      [1, 2, 3],
+      [5, 6, 4],
+      [8, 9, 10],
+      [12, 13, 11],
+    ];
+    return pairs.map(([a, b, y], i) =>
+      mkUnit(`g${i + 1}`, 'XNOR2', false, [a, b], [y], { a, b, y })
     );
   }
 
@@ -659,7 +961,7 @@ function buildICUnits(
     return [mkUnit('cnt', '4017', true, [13, 14, 15], [3, 2, 4, 7, 10, 1, 5, 6, 9, 11, 12])];
   }
 
-  return [];
+  return buildComputerArchICUnits(comp, icDef, isCmos, pinNames, pinRoots, pinNoResRoots);
 }
 
 function readNormalizedInput(raw: LogicState | undefined, isCmos: boolean): LogicState {
@@ -673,7 +975,8 @@ function evaluateSimUnit(
   unit: SimUnit,
   currInputs: Record<number, LogicState>,
   prevInputs: Record<number, LogicState>,
-  prevInternal: Record<string, number | string>
+  prevInternal: Record<string, number | string>,
+  meta?: CompArchEvalMeta
 ): {
   outputs: Record<number, LogicState>;
   nextInternal: Record<string, number | string>;
@@ -1173,6 +1476,19 @@ function evaluateSimUnit(
       outputs[12] = count < 5 ? '1' : '0';
       return { outputs, nextInternal };
     }
+
+    default: {
+      if (isComputerArchSimUnitKind(unit.kind)) {
+        return evaluateComputerArchSimUnit(
+          unit as unknown as CompArchSimUnit,
+          currInputs,
+          prevInputs,
+          prevInternal,
+          meta
+        );
+      }
+      return { outputs, nextInternal };
+    }
   }
 }
 
@@ -1185,6 +1501,10 @@ function findFloatingInputsForIC(
   placements: ComponentPinPlacement[],
   rawHoleStates: Record<number, LogicState>
 ): ComponentPinPlacement[] {
+  const customFloating = findFloatingInputsForCompArchIC(ic, placements, rawHoleStates);
+  if (customFloating !== null) {
+    return customFloating as ComponentPinPlacement[];
+  }
   const wiredNonPower = placements.filter(
     (p) =>
       p.direction !== 'VCC' &&
@@ -1199,7 +1519,7 @@ function findFloatingInputsForIC(
     '7408': [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]],
     '7432': [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]],
     '7486': [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]],
-    '74266': [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]],
+    '74266': [[1, 2, 3], [5, 6, 4], [8, 9, 10], [12, 13, 11]],
     '7402': [[2, 3, 1], [5, 6, 4], [8, 9, 10], [11, 12, 13]],
     '4011': [[1, 2, 3], [5, 6, 4], [8, 9, 10], [12, 13, 11]],
     '4070': [[1, 2, 3], [5, 6, 4], [8, 9, 10], [12, 13, 11]],
@@ -1283,11 +1603,24 @@ export function simulateBreadboard(
   powerOn: boolean,
   railPowerEnabled = true,
   trainerState: TrainerPanelState = createDefaultTrainerState(),
-  prevMemory?: BreadboardSimMemory
+  prevMemory?: BreadboardSimMemory,
+  kit?: KitType
 ): BreadboardSimulationResult {
   const uf = new UnionFind();
   const ufNoRes = new UnionFind();
   const diagnostics: SimulationDiagnostic[] = [];
+
+  const includeBB2 =
+    kit === 'extended' ||
+    components.some((c) => (c.boardId ?? 'core') === 'bb2') ||
+    wires.some((w) => getHoleBoardId(w.from) === 'bb2' || getHoleBoardId(w.to) === 'bb2');
+  const includeBB3 =
+    kit === 'extended' ||
+    components.some((c) => (c.boardId ?? 'core') === 'bb3') ||
+    wires.some((w) => getHoleBoardId(w.from) === 'bb3' || getHoleBoardId(w.to) === 'bb3');
+  const activeExpBoards: ('bb2' | 'bb3')[] = [];
+  if (includeBB2) activeExpBoards.push('bb2');
+  if (includeBB3) activeExpBoards.push('bb3');
 
   for (const term of ALL_PANEL_TERMINALS) {
     const key = getHoleStripKey(term);
@@ -1342,44 +1675,93 @@ export function simulateBreadboard(
     ufNoRes.union(k1, k2);
   }
 
-  // Deterministic Net names ("Net 1", "Net 2", ...)
+  // Deterministic Net names ("Net 1", "Net 2", ...) — register core FIRST so Standard Kit nets never shift
   const rootToNet = new Map<string, string>();
+  const stripToRoot = new Map<string, string>();
+  const stripToNet = new Map<string, string>();
   let netCounter = 1;
   const getNetName = (stripKey: string): string => {
-    const root = uf.find(stripKey);
+    let root = stripToRoot.get(stripKey);
+    if (!root) {
+      root = uf.find(stripKey);
+      stripToRoot.set(stripKey, root);
+    }
     let label = rootToNet.get(root);
     if (!label) {
       label = `Net ${netCounter++}`;
       rootToNet.set(root, label);
     }
+    stripToNet.set(stripKey, label);
     return label;
   };
 
-  for (const term of ALL_PANEL_TERMINALS) {
-    getNetName(getHoleStripKey(term));
+  for (const { stripKey } of PANEL_TERMINAL_STRIPS) {
+    getNetName(stripKey);
   }
-  for (const rail of ['TOP_POS', 'TOP_NEG', 'BOT_POS', 'BOT_NEG'] as RailId[]) {
-    getNetName(`RAIL:${rail}`);
+  for (const r of CORE_BOARD_CACHE.rails) {
+    getNetName(r.stripKey);
   }
-  for (let c = 1; c <= BREADBOARD_COLS; c++) {
-    getNetName(`STRIP_TOP:${c}`);
-    getNetName(`STRIP_BOT:${c}`);
+  for (const col of CORE_BOARD_CACHE.cols) {
+    getNetName(col.topStrip);
+    getNetName(col.botStrip);
+  }
+
+  for (const bId of activeExpBoards) {
+    const cache = bId === 'bb2' ? BB2_BOARD_CACHE : BB3_BOARD_CACHE;
+    getNetName(cache.pwrVccStrip!);
+    getNetName(cache.pwrGndStrip!);
+    for (const r of cache.rails) {
+      getNetName(r.stripKey);
+    }
+    for (const col of cache.cols) {
+      getNetName(col.topStrip);
+      getNetName(col.botStrip);
+    }
   }
 
   const holeNets: Record<string, string> = {};
   const netHoles: Record<string, HoleId[]> = {};
-  const registerHoleNet = (holeId: HoleId) => {
-    const netName = getNetName(getHoleStripKey(holeId));
+  const registerHoleWithNet = (holeId: HoleId, netName: string) => {
     holeNets[holeId] = netName;
-    if (!netHoles[netName]) netHoles[netName] = [];
-    netHoles[netName].push(holeId);
+    let list = netHoles[netName];
+    if (!list) {
+      list = [];
+      netHoles[netName] = list;
+    }
+    list.push(holeId);
   };
-  for (const term of ALL_PANEL_TERMINALS) registerHoleNet(term);
-  for (const rail of ['TOP_POS', 'TOP_NEG', 'BOT_POS', 'BOT_NEG'] as RailId[]) {
-    for (let i = 1; i <= RAIL_HOLES; i++) registerHoleNet(`R:${rail}:${i}`);
+
+  for (const { term, stripKey } of PANEL_TERMINAL_STRIPS) {
+    registerHoleWithNet(term, stripToNet.get(stripKey)!);
   }
-  for (let c = 1; c <= BREADBOARD_COLS; c++) {
-    for (const r of [...TOP_ROWS, ...BOT_ROWS]) registerHoleNet(`T:${c}:${r}`);
+  for (const r of CORE_BOARD_CACHE.rails) {
+    const netName = stripToNet.get(r.stripKey)!;
+    for (const h of r.holes) registerHoleWithNet(h, netName);
+  }
+  for (const col of CORE_BOARD_CACHE.cols) {
+    const topNet = stripToNet.get(col.topStrip)!;
+    const botNet = stripToNet.get(col.botStrip)!;
+    for (const h of col.topHoles) registerHoleWithNet(h, topNet);
+    for (const h of col.botHoles) registerHoleWithNet(h, botNet);
+  }
+  for (const bId of activeExpBoards) {
+    const cache = bId === 'bb2' ? BB2_BOARD_CACHE : BB3_BOARD_CACHE;
+    const vccNet = stripToNet.get(cache.pwrVccStrip!)!;
+    const gndNet = stripToNet.get(cache.pwrGndStrip!)!;
+    for (let i = 0; i < POWER_STRIP_HOLES; i++) {
+      registerHoleWithNet(cache.pwrVccHoles![i], vccNet);
+      registerHoleWithNet(cache.pwrGndHoles![i], gndNet);
+    }
+    for (const r of cache.rails) {
+      const netName = stripToNet.get(r.stripKey)!;
+      for (const h of r.holes) registerHoleWithNet(h, netName);
+    }
+    for (const col of cache.cols) {
+      const topNet = stripToNet.get(col.topStrip)!;
+      const botNet = stripToNet.get(col.botStrip)!;
+      for (const h of col.topHoles) registerHoleWithNet(h, topNet);
+      for (const h of col.botHoles) registerHoleWithNet(h, botNet);
+    }
   }
 
   interface DriverRecord {
@@ -1464,6 +1846,50 @@ export function simulateBreadboard(
           state: '0',
           noResRoot: ufNoRes.find('RAIL:BOT_NEG'),
         });
+      }
+
+      for (const bId of activeExpBoards) {
+        const prefix = bId === 'bb2' ? 'BB2:' : 'BB3:';
+        const tag = bId === 'bb2' ? 'BB2' : 'BB3';
+        addDriver(uf.find(`${prefix}PWR:VCC`), {
+          pinKey: `${prefix}PWR:VCC`,
+          label: `${tag} +5V Strip`,
+          state: '1',
+          noResRoot: ufNoRes.find(`${prefix}PWR:VCC`),
+        });
+        addDriver(uf.find(`${prefix}PWR:GND`), {
+          pinKey: `${prefix}PWR:GND`,
+          label: `${tag} GND Strip`,
+          state: '0',
+          noResRoot: ufNoRes.find(`${prefix}PWR:GND`),
+        });
+
+        if (railPowerEnabled) {
+          addDriver(uf.find(`${prefix}RAIL:TOP_POS`), {
+            pinKey: `${prefix}RAIL:TOP_POS`,
+            label: `${tag} TOP +5V Rail`,
+            state: '1',
+            noResRoot: ufNoRes.find(`${prefix}RAIL:TOP_POS`),
+          });
+          addDriver(uf.find(`${prefix}RAIL:TOP_NEG`), {
+            pinKey: `${prefix}RAIL:TOP_NEG`,
+            label: `${tag} TOP GND Rail`,
+            state: '0',
+            noResRoot: ufNoRes.find(`${prefix}RAIL:TOP_NEG`),
+          });
+          addDriver(uf.find(`${prefix}RAIL:BOT_POS`), {
+            pinKey: `${prefix}RAIL:BOT_POS`,
+            label: `${tag} BOT +5V Rail`,
+            state: '1',
+            noResRoot: ufNoRes.find(`${prefix}RAIL:BOT_POS`),
+          });
+          addDriver(uf.find(`${prefix}RAIL:BOT_NEG`), {
+            pinKey: `${prefix}RAIL:BOT_NEG`,
+            label: `${tag} BOT GND Rail`,
+            state: '0',
+            noResRoot: ufNoRes.find(`${prefix}RAIL:BOT_NEG`),
+          });
+        }
       }
 
       for (const comp of components) {
@@ -1580,12 +2006,13 @@ export function simulateBreadboard(
       if (p.direction === 'GND' && state === '0') hasGnd = true;
     }
     poweredICs[comp.id] = { hasVcc, hasGnd };
+    const dispName = formatComponentDisplayName(comp);
     if (!powerOn) {
       diagnostics.push({
         id: `pwr-${comp.id}`,
         severity: 'error',
         componentId: comp.id,
-        title: `${comp.label}: No Power`,
+        title: `${dispName}: No Power`,
         message: 'Trainer POWER switch is OFF. Outputs are Unknown (X).',
       });
     } else if (!hasVcc || !hasGnd) {
@@ -1596,7 +2023,7 @@ export function simulateBreadboard(
         id: `pwr-${comp.id}`,
         severity: 'error',
         componentId: comp.id,
-        title: `${comp.label} Missing Power`,
+        title: `${dispName} Missing Power`,
         message: `Connect ${missing.join(' and ')} to valid supply rails before simulating.`,
       });
     }
@@ -1614,7 +2041,7 @@ export function simulateBreadboard(
 
     if (!powerOn || !pwr?.hasVcc || !pwr?.hasGnd || !icDef) {
       for (const p of placements) {
-        if (p.direction === 'OUTPUT') {
+        if (p.direction === 'OUTPUT' || p.direction === 'BIDIR') {
           const stripKey = getHoleStripKey(p.holeId);
           const root = uf.find(stripKey);
           if (!unpoweredOutputs.has(root)) unpoweredOutputs.set(root, []);
@@ -1650,6 +2077,11 @@ export function simulateBreadboard(
     if (u.isSequential) {
       if (wasPowered && prevMemory?.unitInternals[u.unitId]) {
         unitInternals[u.unitId] = { ...prevMemory.unitInternals[u.unitId] };
+      } else if (isNonVolatileUnitKind(u.kind)) {
+        const persisted =
+          prevMemory?.nonVolatileMemory?.[u.compId] ??
+          components.find((c) => c.id === u.compId)?.internalState;
+        unitInternals[u.unitId] = persisted ? { ...persisted } : {};
       } else if (!prevMemory && components.find((c) => c.id === u.compId)?.internalState) {
         // Legacy fallback when caller passes comp.internalState without prevMemory
         const legacyState = components.find((c) => c.id === u.compId)!.internalState!;
@@ -1882,7 +2314,8 @@ export function simulateBreadboard(
         u,
         currInputs,
         prevInputs,
-        unitInternals[u.unitId] ?? {}
+        unitInternals[u.unitId] ?? {},
+        { ne555Phase: trainerState.ne555Phase }
       );
       if (asyncRace) {
         asyncRaceUnits.set(u.unitId, u);
@@ -2201,20 +2634,56 @@ export function simulateBreadboard(
 
   // 5. Build holeStates, netStates, pinStates, floating input warnings, and LED/7-seg outputs
   const holeStates: Record<string, LogicState> = {};
-  const setHole = (h: HoleId) => {
-    const st = finalNet.rootState.get(uf.find(getHoleStripKey(h))) ?? 'Z';
-    if (st !== 'Z') holeStates[h] = st;
+  const getStripState = (stripKey: string): LogicState => {
+    const root = stripToRoot.get(stripKey) ?? uf.find(stripKey);
+    return finalNet.rootState.get(root) ?? 'Z';
   };
 
-  for (const term of ALL_PANEL_TERMINALS) setHole(term);
-  for (let c = 1; c <= BREADBOARD_COLS; c++) {
-    for (const r of [...TOP_ROWS, ...BOT_ROWS]) setHole(`T:${c}:${r}`);
+  for (const { term, stripKey } of PANEL_TERMINAL_STRIPS) {
+    const st = getStripState(stripKey);
+    if (st !== 'Z') holeStates[term] = st;
   }
-  const rails: RailId[] = ['TOP_POS', 'TOP_NEG', 'BOT_POS', 'BOT_NEG'];
-  for (const rail of rails) {
-    const st = finalNet.rootState.get(uf.find(`RAIL:${rail}`)) ?? 'Z';
+  for (const col of CORE_BOARD_CACHE.cols) {
+    const topSt = getStripState(col.topStrip);
+    if (topSt !== 'Z') {
+      for (const h of col.topHoles) holeStates[h] = topSt;
+    }
+    const botSt = getStripState(col.botStrip);
+    if (botSt !== 'Z') {
+      for (const h of col.botHoles) holeStates[h] = botSt;
+    }
+  }
+  for (const r of CORE_BOARD_CACHE.rails) {
+    const st = getStripState(r.stripKey);
     if (st !== 'Z') {
-      for (let i = 1; i <= RAIL_HOLES; i++) holeStates[`R:${rail}:${i}`] = st;
+      for (const h of r.holes) holeStates[h] = st;
+    }
+  }
+  for (const bId of activeExpBoards) {
+    const cache = bId === 'bb2' ? BB2_BOARD_CACHE : BB3_BOARD_CACHE;
+    const vccSt = getStripState(cache.pwrVccStrip!);
+    if (vccSt !== 'Z') {
+      for (const h of cache.pwrVccHoles!) holeStates[h] = vccSt;
+    }
+    const gndSt = getStripState(cache.pwrGndStrip!);
+    if (gndSt !== 'Z') {
+      for (const h of cache.pwrGndHoles!) holeStates[h] = gndSt;
+    }
+    for (const col of cache.cols) {
+      const topSt = getStripState(col.topStrip);
+      if (topSt !== 'Z') {
+        for (const h of col.topHoles) holeStates[h] = topSt;
+      }
+      const botSt = getStripState(col.botStrip);
+      if (botSt !== 'Z') {
+        for (const h of col.botHoles) holeStates[h] = botSt;
+      }
+    }
+    for (const r of cache.rails) {
+      const st = getStripState(r.stripKey);
+      if (st !== 'Z') {
+        for (const h of r.holes) holeStates[h] = st;
+      }
     }
   }
 
@@ -2247,13 +2716,14 @@ export function simulateBreadboard(
         const isCmos = ic.family.includes('CMOS');
         const floatingPins = findFloatingInputsForIC(ic, placements, rawHolePinStates);
         if (floatingPins.length > 0) {
+          const dispName = formatComponentDisplayName(comp);
           diagnostics.push({
             id: `float-${comp.id}`,
             severity: 'warning',
             componentId: comp.id,
             title: isCmos
-              ? `${comp.label} Floating CMOS Input`
-              : `${comp.label} Floating TTL Input`,
+              ? `${dispName} Floating CMOS Input`
+              : `${dispName} Floating TTL Input`,
             message: isCmos
               ? `Unconnected CMOS input(s): ${floatingPins
                   .map((f) => `Pin ${f.pinNumber} (${f.pinName})`)
@@ -2437,6 +2907,24 @@ export function simulateBreadboard(
         ? baseTime + Math.max(1, deltaCyclesUsed)
         : baseTime;
 
+  const nextNonVolatileMemory: Record<string, Record<string, number | string>> = {
+    ...(prevMemory?.nonVolatileMemory ?? {}),
+  };
+  for (const comp of components) {
+    if (comp.kind === 'IC' && (comp.icId === '28c16' || comp.icId === '28c64')) {
+      if (!nextNonVolatileMemory[comp.id] && comp.internalState) {
+        nextNonVolatileMemory[comp.id] = { ...comp.internalState };
+      }
+    }
+  }
+  if (powerOn) {
+    for (const u of poweredUnitsList) {
+      if (isNonVolatileUnitKind(u.kind) && unitInternals[u.unitId]) {
+        nextNonVolatileMemory[u.compId] = { ...unitInternals[u.unitId] };
+      }
+    }
+  }
+
   const nextMemory: BreadboardSimMemory = {
     time: nextTime,
     unitOutputs: powerOn ? unitOutputs : {},
@@ -2444,6 +2932,9 @@ export function simulateBreadboard(
     unitInternals: powerOn ? unitInternals : {},
     netStates,
     poweredUnits: powerOn ? nextPoweredUnits : {},
+    ...(Object.keys(nextNonVolatileMemory).length > 0
+      ? { nonVolatileMemory: nextNonVolatileMemory }
+      : {}),
     signature,
   };
 

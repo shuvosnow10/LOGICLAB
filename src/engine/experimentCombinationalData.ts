@@ -1055,11 +1055,11 @@ export const COMBINATIONAL_EXPERIMENTS: LabExperiment[] = [
       { terminalId: 'P:LED_3', symbol: 'Y3', description: 'Minterm 3 (LED L3)' },
     ],
     truthTable: {
-      headers: ['B (S1)', 'A (S0)', 'Y0 (L0)', 'Y1 (L1)', 'Y2 (L2)', 'Y3 (L3)'],
+      headers: ['A (S0)', 'B (S1)', 'Y0 (L0)', 'Y1 (L1)', 'Y2 (L2)', 'Y3 (L3)'],
       rows: [
         ['0', '0', '1', '0', '0', '0'],
-        ['0', '1', '0', '1', '0', '0'],
-        ['1', '0', '0', '0', '1', '0'],
+        ['1', '0', '0', '1', '0', '0'],
+        ['0', '1', '0', '0', '1', '0'],
         ['1', '1', '0', '0', '0', '1'],
       ],
     },

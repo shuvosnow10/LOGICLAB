@@ -801,6 +801,7 @@ export const SEQUENTIAL_EXPERIMENTS: LabExperiment[] = [
       { label: 'Reset Q=0 via /CLR (S1=0)', switches: { 0: '0', 1: '0' }, clockLevel: '1', expectedOutputs: { 'P:LED_0': '0', 'P:LED_1': '1' } },
       { label: 'Hold 0 (T=0) on ↓CLK', switches: { 0: '0', 1: '1' }, clockEdge: 'falling', expectedOutputs: { 'P:LED_0': '0', 'P:LED_1': '1' } },
       { label: 'Toggle 0->1 (T=1) on ↓CLK', switches: { 0: '1', 1: '1' }, clockEdge: 'falling', expectedOutputs: { 'P:LED_0': '1', 'P:LED_1': '0' } },
+      { label: 'Hold 1 (T=0) on ↓CLK', switches: { 0: '0', 1: '1' }, clockEdge: 'falling', expectedOutputs: { 'P:LED_0': '1', 'P:LED_1': '0' } },
       { label: 'Toggle 1->0 (T=1) on ↓CLK', switches: { 0: '1', 1: '1' }, clockEdge: 'falling', expectedOutputs: { 'P:LED_0': '0', 'P:LED_1': '1' } },
     ],
     waveformSeedTerminals: [

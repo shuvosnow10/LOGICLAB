@@ -189,6 +189,8 @@ export function DipICPinoutDiagram({
     if (dir === 'VCC') return 'bg-rose-500/15 text-rose-500 border-rose-500/40';
     if (dir === 'GND') return 'bg-slate-500/20 text-slate-400 border-slate-500/40';
     if (dir === 'OUTPUT') return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40';
+    if (dir === 'BIDIR') return 'bg-violet-500/15 text-violet-400 border-violet-500/40';
+    if (dir === 'ANALOG') return 'bg-sky-500/15 text-sky-400 border-sky-500/40';
     if (dir === 'CLOCK') return 'bg-amber-500/15 text-amber-400 border-amber-500/40';
     if (dir === 'NC') return 'bg-slate-700/20 text-slate-500 border-slate-700/40';
     return 'bg-cyan-500/15 text-cyan-400 border-cyan-500/40';
@@ -196,7 +198,11 @@ export function DipICPinoutDiagram({
 
   return (
     <div className="w-full overflow-x-auto py-3">
-      <div className="min-w-[480px] max-w-[680px] mx-auto select-none">
+      <div
+        className={`${
+          ic.pinCount >= 24 ? 'min-w-[680px] max-w-[920px]' : 'min-w-[480px] max-w-[680px]'
+        } mx-auto select-none`}
+      >
         {/* Top pins row */}
         <div
           className="grid gap-1.5 mb-1.5"

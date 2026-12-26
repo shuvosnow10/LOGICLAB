@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-12-01 — Isolated Headless Multi-Board Self-Test
+
+### Fixed & Added
+- **Pure Headless Self-Test Engine (`src/engine/selfTestRunner.ts`)**:
+  - Replaced inline workspace-mutating self-test logic with pure `runTrainerSelfTest(kit, options?)` executing entirely on isolated copies without reading or mutating user components, wires, trainer switches, clock mode, power state, kit selection, camera, undo history, or saved projects.
+  - **Standard Kit Coverage**: Runs `74LS08` (4-combo truth table), `74LS00` (NAND latch Set+Hold), and `74LS74` (rising-edge D flip-flop) on `Core (Trainer)`.
+  - **Computer Architecture Kit (`extended`) Coverage**: Runs all checks separately on `Core (Trainer)`, `Breadboard 2` (using `BB2-T:*` & `BB2-PWR:*`), `Breadboard 3` (using `BB3-T:*` & `BB3-PWR:*`), and a `Cross-Board (Trainer ↔ Breadboard 2)` signal check (`P:SW_4 -> BB2 74LS08 Pin 3 -> P:LED_4`), reporting PASS/FAIL per board and per step.
+- **Side-Panel-Only Self-Test Results (`src/views/BreadboardView.tsx`)**:
+  - Removed the floating canvas Self-Test overlay and rendered per-board Self-Test results cleanly inside the existing right side panel (`data-testid="self-test-panel"`).
+- **Tests & Docs (`src/engine/__tests__/selfTestRunner.test.ts`, `VERIFICATION.md`, `MODEL.md`, `ARCHITECTURE.md`)**:
+  - Added Vitest verification for strict workspace isolation, Standard/Extended multi-board coverage, and per-board fault injection isolating `Breadboard 2` failures while `Core (Trainer)` and `Breadboard 3` continue to pass.
+
+## 2026-11-30 — Extended Kit ("Computer Architecture Kit")
+
+### Added
+- **Modular Scene & Expansion Breadboards (`src/engine/sceneModules.ts`, `src/components/ExpansionModulesLayer.tsx`, `src/types/electronics.ts`)**:
+  - Added optional `Computer Architecture Kit` (`kit: 'extended'`) alongside `Standard Kit` (`kit: 'standard'`) while preserving the `1860×820` Standard scene unchanged (`layoutLock.test.ts` intact).
+  - Placed `Breadboard 2` (`bb2`, `x=1900, y=0`) to the right and `Breadboard 3` (`bb3`, `x=0, y=860`) below Trainer Core (`3500×1300` total canvas), each with an 830-hole solderless breadboard (`BB2-T`/`BB2-R`, `BB3-T`/`BB3-R`) and an 8-pair `+5V / GND` Power Distribution Strip (`BB2-PWR`, `BB3-PWR`).
+  - Wrapped `BreadboardHolesLayer` and `ExpansionHolesLayer` in `React.memo` isolated from `zoom`/`pan`/`view`/`isLowDetail` props so zooming and panning do not re-render breadboard holes.
+- **Multi-Board Simulation, Viewport Focus & Save Format v2 (`src/engine/breadboardEngine.ts`, `src/engine/breadboardViewport.ts`, `src/engine/presetsAndStorage.ts`, `src/views/BreadboardView.tsx`, `src/App.tsx`)**:
+  - Extended endpoint parsing, Union-Find netlist, IC placement validation (`14, 16, 24, 28, 40`-pin DIP support), Inspector board labels, and cross-board wiring across all 3 boards and 2 power strips.
+  - Added toolbar `Kit` selector (with `canSwitchKit` guard blocking downgrade while expansion items remain), `Go to` module focus dropdown (`computeModuleFocusView`), `EXTENDED_MIN_ZOOM = 0.15`, extended minimap, and Save Format v2 migration (`SAVE_FORMAT_VERSION = 2`, `inferProjectKit`, `migrateSavedProject`).
+
+## 2026-11-28 — Read-Only LogicLab Assistant (Server-Side Gemini Proxy, Context Builder & Right-Panel Tab)
+
+### Added
+- **Server-Side Gemini Endpoint (`api/chat.ts`, `src/server/chatHandler.ts`, `src/server/gemini.ts`, `vite.config.ts`, `.env.example`)**:
+  - Added Vercel Serverless Function `POST /api/chat` and matching dev-only Vite middleware (`loadEnv` server-side) backed by `@google/genai` `generateContentStream` (`DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash'`, overridable via `GEMINI_MODEL`).
+  - Kept the API key (`GEMINI_API_KEY`) and system prompt strictly server-side; enforced `405` on non-POST, `403` origin/referer allowlist (`ALLOWED_ORIGINS` / same host), `429` in-memory per-IP rate limit (20 req / 10 min), `413` body (`40 KB`) and context (`12 KB`) caps, `400` payload validation (max 20 messages, 2000 chars each), `503` when unconfigured or `ASSISTANT_ENABLED=false`, `maxOutputTokens: 1024`, 30 s abort timeout, plain-text chunk streaming, and sanitized error JSON without keys or stack traces.
+- **Pure Circuit Context Snapshot (`src/assistant/buildContext.ts`)**:
+  - Built a React-free JSON snapshot generator evaluated only on send: app mode (without any solution wiring), power & clock state, placed ICs (pins, nets, power status), trainer switch/LED/7-seg states, multi-endpoint readable nets, engine diagnostics, selected component, failed `lastCheckResult` rows only, and catalog pin/function references, capped at `12 KB` (`truncated: true` with nets dropped first).
+- **Right-Panel Assistant Tab (`src/assistant/AssistantPanel.tsx`, `src/assistant/chatStorage.ts`, `src/views/BreadboardView.tsx`)**:
+  - Added one matching toolbar Assistant toggle next to the Inspector toggle and an `Assistant` tab inside the existing right panel (renders inside the full-screen container).
+  - Implemented safe Markdown + GFM rendering (`react-markdown` + `remark-gfm` with raw HTML rendered as inert text, horizontally scrolling tables, `noopener noreferrer` links), streaming with `Stop` abort, `Include my circuit` toggle, 4 quick-action chips, friendly error cards with `Retry` (including preview `404`/HTML detection), 30-message `localStorage` persistence with `Clear chat`, and chat-focused hotkey/`Esc` isolation.
+- **Verification & Docs (`src/assistant/__tests__/*`, `README.md`, `ARCHITECTURE.md`)**:
+  - Added Vitest suites for `buildContext`, server validation/streaming/sanitization, client secret scanning, and client interaction/markdown/hotkey guards; documented Vercel deployment and `Assistant setup` in `README.md`.
+
 ## 2026-11-28 — Added 74LS73A & 74LS76A Dual JK Flip-Flops
 
 ### Added & Updated

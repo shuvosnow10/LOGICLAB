@@ -1,4 +1,5 @@
 export const MIN_ZOOM = 0.25;
+export const EXTENDED_MIN_ZOOM = 0.15;
 export const MAX_ZOOM = 4.0;
 export const FIT_PADDING = 16;
 
@@ -26,8 +27,8 @@ export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-export function clampZoom(zoom: number): number {
-  return clamp(zoom, MIN_ZOOM, MAX_ZOOM);
+export function clampZoom(zoom: number, minZoom = MIN_ZOOM): number {
+  return clamp(zoom, minZoom, MAX_ZOOM);
 }
 
 export function getPanBounds(
@@ -165,12 +166,13 @@ export function computeFitView(
   viewportH: number,
   boardW: number,
   boardH: number,
-  padding = FIT_PADDING
+  padding = FIT_PADDING,
+  minZoom = MIN_ZOOM
 ): ViewTransform {
   const safeW = Math.max(40, viewportW - padding * 2);
   const safeH = Math.max(40, viewportH - padding * 2);
   const rawScale = Math.min(safeW / boardW, safeH / boardH);
-  const zoom = clampZoom(rawScale);
+  const zoom = clampZoom(rawScale, minZoom);
 
   const pan = clampPan(
     {
@@ -188,6 +190,54 @@ export function computeFitView(
 }
 
 /**
+ * Computes scale and centered pan so a specific module bounding box
+ * fills the viewport cleanly while staying clamped inside the full scene.
+ */
+export function computeModuleFocusView(params: {
+  viewportW: number;
+  viewportH: number;
+  moduleX: number;
+  moduleY: number;
+  moduleW: number;
+  moduleH: number;
+  sceneW: number;
+  sceneH: number;
+  padding?: number;
+  minZoom?: number;
+}): ViewTransform {
+  const {
+    viewportW,
+    viewportH,
+    moduleX,
+    moduleY,
+    moduleW,
+    moduleH,
+    sceneW,
+    sceneH,
+    padding = 28,
+    minZoom = EXTENDED_MIN_ZOOM,
+  } = params;
+
+  const safeW = Math.max(40, viewportW - padding * 2);
+  const safeH = Math.max(40, viewportH - padding * 2);
+  const rawScale = Math.min(safeW / moduleW, safeH / moduleH);
+  const zoom = clampZoom(rawScale, minZoom);
+
+  const cx = moduleX + moduleW / 2;
+  const cy = moduleY + moduleH / 2;
+
+  const rawPan: PanOffset = {
+    x: viewportW / 2 - cx * zoom,
+    y: viewportH / 2 - cy * zoom,
+  };
+
+  return {
+    zoom,
+    pan: clampPan(rawPan, zoom, viewportW, viewportH, sceneW, sceneH),
+  };
+}
+
+/**
  * Zooms to `targetZoom` while keeping the board coordinate under
  * `(cursorX, cursorY)` fixed at the same viewport pixel, then clamps pan.
  */
@@ -201,6 +251,7 @@ export function zoomAtPoint(params: {
   viewportH: number;
   boardW: number;
   boardH: number;
+  minZoom?: number;
 }): ViewTransform {
   const {
     currentZoom,
@@ -212,9 +263,10 @@ export function zoomAtPoint(params: {
     viewportH,
     boardW,
     boardH,
+    minZoom = MIN_ZOOM,
   } = params;
 
-  const nextZoom = clampZoom(targetZoom);
+  const nextZoom = clampZoom(targetZoom, minZoom);
   const boardX = (cursorX - currentPan.x) / currentZoom;
   const boardY = (cursorY - currentPan.y) / currentZoom;
 
@@ -244,6 +296,7 @@ export function pinchZoomAndPan(params: {
   viewportH: number;
   boardW: number;
   boardH: number;
+  minZoom?: number;
 }): ViewTransform {
   const {
     currentZoom,
@@ -257,9 +310,10 @@ export function pinchZoomAndPan(params: {
     viewportH,
     boardW,
     boardH,
+    minZoom = MIN_ZOOM,
   } = params;
 
-  const nextZoom = clampZoom(currentZoom * scaleFactor);
+  const nextZoom = clampZoom(currentZoom * scaleFactor, minZoom);
   const boardX = (prevMidX - currentPan.x) / currentZoom;
   const boardY = (prevMidY - currentPan.y) / currentZoom;
 
@@ -287,13 +341,13 @@ export const WIRE_OUTLINE_SCALE = 1.5;
 export const WIRE_HIT_MIN_SCREEN_PX = 12;
 export const WIRE_HIT_MIN_SVG = 16.4;
 
-export function getZoomAdaptiveMetrics(zoom: number): {
+export function getZoomAdaptiveMetrics(zoom: number, minZoom = MIN_ZOOM): {
   labelFontSize: number;
   wireStrokeWidth: number;
   wireOutlineWidth: number;
   wireHitWidth: number;
 } {
-  const safeZoom = Math.max(MIN_ZOOM, zoom);
+  const safeZoom = Math.max(minZoom, zoom);
   const labelFontSize = clamp(12.6 / safeZoom, 9.5, 24);
   const wireStrokeWidth = clamp(
     WIRE_STROKE_TARGET_PX / safeZoom,
@@ -332,6 +386,7 @@ export function resizeViewTransform(params: {
   boardW: number;
   boardH: number;
   padding?: number;
+  minZoom?: number;
 }): { zoom: number; pan: PanOffset; isFitted: boolean } {
   const {
     currentZoom,
@@ -344,14 +399,15 @@ export function resizeViewTransform(params: {
     boardW,
     boardH,
     padding = FIT_PADDING,
+    minZoom = MIN_ZOOM,
   } = params;
 
   if (isFitted) {
-    const fitted = computeFitView(nextViewportW, nextViewportH, boardW, boardH, padding);
+    const fitted = computeFitView(nextViewportW, nextViewportH, boardW, boardH, padding, minZoom);
     return { ...fitted, isFitted: true };
   }
 
-  const safeZoom = clampZoom(currentZoom);
+  const safeZoom = clampZoom(currentZoom, minZoom);
   const safePrevW = Math.max(1, prevViewportW);
   const safePrevH = Math.max(1, prevViewportH);
 
