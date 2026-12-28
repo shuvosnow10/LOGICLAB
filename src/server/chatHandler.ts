@@ -6,7 +6,7 @@ import {
   classifyGeminiError,
   resolveGeminiConfig,
   streamGeminiChat,
-} from './gemini';
+} from './gemini.js';
 
 export const MAX_MESSAGES = 20;
 export const MAX_MESSAGE_CHARS = 2000;
