@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleChatRequest } from '../src/server/chatHandler.js';
+import { handleChatRequest } from './_lib/chatHandler.js';
 
 export default async function handler(
   req: IncomingMessage,

@@ -142,8 +142,8 @@ export function isOriginAllowed(
     .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
     .filter(Boolean);
 
-  if (configured.length > 0) {
-    return configured.includes(parsedReqOrigin.origin.toLowerCase());
+  if (configured.includes(parsedReqOrigin.origin.toLowerCase())) {
+    return true;
   }
 
   const forwardedHost = getHeaderString(headers, 'x-forwarded-host')
